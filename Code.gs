@@ -335,7 +335,8 @@ function findTaken_(date, mealCode, empId) {
 function onOpen() {
   SpreadsheetApp.getUi().createMenu('領餐系統')
     .addItem('補發 QR（選取的員工列）', 'menuReissue')
-    .addItem('為新進員工產生代碼（QR代碼空白的列）', 'menuFillNewCodes')
+    .addItem('產生代碼（QR代碼空白的列：首次發卡／新進員工）', 'menuFillNewCodes')
+    .addItem('列印標籤（選取的員工列）', 'menuPrintSelected')
     .addSeparator()
     .addItem('月底對帳報表（輸入月份）', 'menuMonthReport')
     .addSeparator()
@@ -458,35 +459,65 @@ function menuFillNewCodes() {
 
 // 標籤預覽視窗（QR 在瀏覽器端產生，可直接列印）
 function showLabels_(list, title) {
-  var data = JSON.stringify(list).replace(/</g, '\\u003c');
-  var html =
-    '<!doctype html><html><head><meta charset="utf-8">' +
-    '<script src="https://cdnjs.cloudflare.com/ajax/libs/qrcode-generator/1.4.4/qrcode.min.js"></script>' +
-    '<style>' +
+  var data = JSON.stringify(list).replace(/</g, '\u003c');
+  // 標籤樣式：A4 每頁 2 欄 × 7 列，單張 85×39mm，QR 本體約 26mm
+  var css =
     'body{font-family:Arial,"Microsoft JhengHei",sans-serif;margin:8px}' +
-    '.bar{margin-bottom:8px}.bar button{font-size:16px;padding:6px 18px}' +
-    '.wrap{display:flex;flex-wrap:wrap;gap:0}' +
-    '.lb{width:85mm;height:39mm;box-sizing:border-box;border:1px dashed #999;display:flex;align-items:center;padding:1mm;page-break-inside:avoid}' +
+    '.bar{margin-bottom:8px;font-size:13px;color:#444}.bar button{font-size:16px;padding:6px 18px;margin-right:8px}' +
+    '.wrap{display:flex;flex-wrap:wrap;width:170mm}' +
+    '.lb{width:85mm;height:39mm;box-sizing:border-box;border:1px dashed #999;display:flex;align-items:center;padding:1mm;break-inside:avoid;page-break-inside:avoid}' +
     '.qr{width:36mm;height:36mm;flex:none}.qr svg{width:36mm;height:36mm;display:block}' +
     '.tx{padding-left:2mm;overflow:hidden}.nm{font-size:13pt;font-weight:bold;line-height:1.2}' +
     '.id{font-size:11pt;margin-top:2mm}.dp{font-size:9pt;color:#444;margin-top:1mm}' +
-    '@media print{.bar{display:none}@page{size:A4;margin:10mm}}' +
-    '</style></head><body>' +
-    '<div class="bar"><button onclick="window.print()">列印 / In</button></div>' +
+    '@media print{.bar{display:none}body{margin:0}@page{size:A4;margin:10mm 20mm}}';
+  var html =
+    '<!doctype html><html><head><meta charset="utf-8">' +
+    '<script src="https://cdnjs.cloudflare.com/ajax/libs/qrcode-generator/1.4.4/qrcode.min.js"></script>' +
+    '<style>' + css + '</style></head><body>' +
+    '<div class="bar"><button onclick="window.print()">列印 / In</button>' +
+    '<button onclick="openWin()">開新視窗列印</button>' +
+    '共 <b id="n"></b> 張｜印表機請選「實際大小 / 100%」｜按「列印」沒反應時，改按「開新視窗列印」</div>' +
     '<div class="wrap" id="w"></div>' +
     '<script>' +
-    'var list=' + data + ';' +
+    'var list=' + data + ';var CSS=' + JSON.stringify(css) + ';' +
     'function esc(s){return String(s).replace(/[&<>"]/g,function(c){return{"&":"&amp;","<":"&lt;",">":"&gt;","\\"":"&quot;"}[c]})}' +
-    'var w=document.getElementById("w");' +
+    'var w=document.getElementById("w");document.getElementById("n").textContent=list.length;' +
     'list.forEach(function(p){' +
     ' var q=qrcode(0,"M");q.addData(p.code);q.make();' +
     ' var d=document.createElement("div");d.className="lb";' +
-    ' d.innerHTML=\'<div class="qr">\'+q.createSvgTag({cellSize:4,margin:4})+\'</div>\'+' +
+    ' d.innerHTML=\'<div class="qr">\'+q.createSvgTag({cellSize:1,margin:4,scalable:true})+\'</div>\'+' +
     '  \'<div class="tx"><div class="nm">\'+esc(p.name)+\'</div><div class="id">\'+esc(p.id)+\'</div><div class="dp">\'+esc(p.dept)+\'</div></div>\';' +
     ' w.appendChild(d);});' +
+    // 備援：開一個新視窗放同樣的標籤再列印
+    'function openWin(){var x=window.open("","_blank");if(!x){alert("瀏覽器擋住了新視窗，請允許彈出視窗");return;}' +
+    ' x.document.write("<!doctype html><html><head><meta charset=utf-8><title>領餐標籤</title><style>"+CSS+"</style></head><body>' +
+    '<div class=bar><button onclick=window.print()>列印 / In</button></div><div class=wrap>"+w.innerHTML+"</div></body></html>");' +
+    ' x.document.close();}' +
     '</script></body></html>';
   var out = HtmlService.createHtmlOutput(html).setWidth(760).setHeight(560);
   SpreadsheetApp.getUi().showModalDialog(out, title);
+}
+
+// 列印標籤：員工名單上選取的列（可多選，例如按住 Ctrl 點多列，或拖曳選一整段）
+function menuPrintSelected() {
+  var ui = SpreadsheetApp.getUi();
+  var sh = SpreadsheetApp.getActiveSheet();
+  if (sh.getName() !== SHEET_EMP) {
+    ui.alert('請先到「' + SHEET_EMP + '」分頁，選取要列印標籤的員工列。');
+    return;
+  }
+  var vals = sh.getDataRange().getDisplayValues();
+  var rows = {};
+  sh.getActiveRangeList().getRanges().forEach(function (rg) {
+    for (var r = rg.getRow(); r < rg.getRow() + rg.getNumRows(); r++) if (r >= 2) rows[r] = true;
+  });
+  var list = [];
+  Object.keys(rows).map(Number).sort(function (a, b) { return a - b; }).forEach(function (r) {
+    var v = vals[r - 1];
+    if (v && v[0] && String(v[3]).trim()) list.push({ id: v[0], name: v[1], dept: v[2], code: String(v[3]).trim() });
+  });
+  if (!list.length) { ui.alert('選取的列沒有 QR代碼。全部印請先點 A 欄的欄標題選整欄。'); return; }
+  showLabels_(list, '列印標籤（' + list.length + ' 張）');
 }
 
 // =====================================================================

@@ -28,7 +28,8 @@ function makeSheet(name, rows) {
       };
     },
     appendRow: row => data.push(row.map(String)),
-    getActiveRange: () => sh.getRange(sh._activeRow, 1)
+    getActiveRange: () => sh.getRange(sh._activeRow, 1),
+    getActiveRangeList: () => ({ getRanges: () => (sh._ranges || []).map(([r, n]) => ({ getRow: () => r, getNumRows: () => n })) })
   };
   return sh;
 }
@@ -74,7 +75,7 @@ function loadBackend() {
     ButtonSet: { OK_CANCEL: 'oc' }, Button: { OK: 'ok' },
     prompt(msg) { const v = this.prompts.shift(); return { getSelectedButton: () => 'ok', getResponseText: () => v }; },
     alert(m) { this.alerts.push(m); return 'ok'; },
-    showModalDialog() { this.dialogShown = true; }
+    showModalDialog(h, title) { this.dialogShown = true; this.dialogTitle = title; }
   };
   const ctx = {
     console,
@@ -88,7 +89,7 @@ function loadBackend() {
     Utilities: { formatDate, sleep() {} },
     PropertiesService: { getScriptProperties: () => ({ getProperty: k => (k === 'ADMIN_PASSWORD' ? ctx._pw : null) }) },
     Session: { getActiveUser: () => ({ getEmail: () => 'hr@example.com' }) },
-    HtmlService: { createHtmlOutput: () => ({ setWidth() { return this; }, setHeight() { return this; } }) },
+    HtmlService: { createHtmlOutput: h => { ctx._html = h; return { setWidth() { return this; }, setHeight() { return this; } }; } },
     ContentService: {
       MimeType: { JSON: 'json' },
       createTextOutput: s => ({ setMimeType: () => ({ body: s }) })
@@ -306,6 +307,31 @@ console.log('24 小時連續時段（預設值）');
   b.setNow('2026-12-03T06:00:00+07:00');
   const s2 = b.post({ action: 'stats' });
   check('06:00 → 午餐，日期 12-03', s2.current.code === 'lunch' && s2.date === '2026-12-03', s2);
+}
+
+console.log('列印選取的標籤');
+{
+  const b = loadBackend();
+  b.ss.sheets['員工名單'].data.push(['E0004', 'Phạm D', 'Kho', '', 'Y', '']); // 沒代碼，應跳過
+  b.setActive('員工名單', 2);
+  b.ss.sheets['員工名單']._ranges = [[1, 2], [4, 2]]; // 選了標題列＋第2列，以及第4~5列
+  b.ctx.menuPrintSelected();
+  check('只印有代碼的員工（E0001、E0003），跳過標題與沒代碼的', b.ui.dialogTitle === '列印標籤（2 張）' && /AAAAA22222/.test(b.ctx._html) && /CCCCC44444/.test(b.ctx._html) && !/BBBBB33333/.test(b.ctx._html), b.ui.dialogTitle);
+  b.ui.dialogShown = false;
+  b.ss.sheets['員工名單']._ranges = [[5, 1]];
+  b.ctx.menuPrintSelected();
+  check('選到的列都沒代碼 → 提示、不開視窗', !b.ui.dialogShown);
+}
+
+console.log('首次發卡（整批產生）');
+{
+  const b = loadBackend();
+  const emp = b.ss.sheets['員工名單'].data;
+  for (let i = 0; i < 260; i++) emp.push(['N' + i, 'Người ' + i, 'Dệt', '', 'Y', '']);
+  b.ctx.menuFillNewCodes();
+  const codes = emp.slice(1).map(r => r[3]);
+  check('260 人全部產生代碼且不重複', codes.every(c => c) && new Set(codes).size === codes.length, codes.length);
+  check('標籤視窗一次 260 張', b.ui.dialogShown && (b.ctx._html.match(/"code":/g) || []).length === 260);
 }
 
 console.log('月底對帳報表');
