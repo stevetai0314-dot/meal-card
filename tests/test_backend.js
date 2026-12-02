@@ -1,0 +1,312 @@
+// 用 Node 模擬 Google Sheets / Apps Script 環境，測試 Code.gs 的 scan 與補發邏輯
+// 執行：node tests/test_backend.js
+const fs = require('fs');
+const path = require('path');
+const vm = require('vm');
+
+// ---------- 假的試算表 ----------
+function makeSheet(name, rows) {
+  const data = rows.map(r => r.map(String));
+  const sh = {
+    data,
+    getName: () => name,
+    getLastRow: () => data.length,
+    getDataRange: () => sh.getRange(1, 1, data.length, Math.max(...data.map(r => r.length))),
+    getRange(r, c, nr = 1, nc = 1) {
+      return {
+        getRow: () => r,
+        getDisplayValues: () => {
+          const out = [];
+          for (let i = 0; i < nr; i++) {
+            const row = [];
+            for (let j = 0; j < nc; j++) row.push((data[r - 1 + i] || [])[c - 1 + j] ?? '');
+            out.push(row);
+          }
+          return out;
+        },
+        setValue: v => { data[r - 1][c - 1] = String(v); }
+      };
+    },
+    appendRow: row => data.push(row.map(String)),
+    getActiveRange: () => sh.getRange(sh._activeRow, 1)
+  };
+  return sh;
+}
+
+function makeSpreadsheet() {
+  const sheets = {
+    '員工名單': makeSheet('員工名單', [
+      ['員工編號', '姓名', '部門', 'QR代碼', '有資格(Y/N)', '大頭照網址(選填)'],
+      ['E0001', 'Nguyễn Văn A', 'Dệt', 'AAAAA22222', 'Y', ''],
+      ['E0002', 'Trần Thị B', 'Nhuộm', 'BBBBB33333', 'N', ''],
+      ['E0003', 'Lê Văn C', 'Kho', 'CCCCC44444', 'Y', '']
+    ]),
+    '領取紀錄': makeSheet('領取紀錄', [['日期', '餐別', '員工編號', '姓名', '時間', '來源', '操作人', '備註']]),
+    '餐別設定': makeSheet('餐別設定', [
+      ['餐別代碼', '中文名稱', '越南文名稱', '開始時間', '結束時間'],
+      ['lunch', '午餐', 'Bữa trưa', '11:00', '13:30'],
+      ['dinner', '晚餐', 'Bữa tối', '17:00', '19:30'],
+      ['night', '夜班餐', 'Bữa đêm', '23:00', '01:30']
+    ]),
+    '設定': makeSheet('設定', [['項目', '值'], ['時區', 'Asia/Ho_Chi_Minh'], ['結果畫面停留秒數', '2'], ['重複掃描忽略秒數', '3']]),
+    '補發紀錄': makeSheet('補發紀錄', [['補發時間', '員工編號', '姓名', '舊代碼', '新代碼', '原因', '操作人']])
+  };
+  return { sheets, getSheetByName: n => sheets[n] || null };
+}
+
+// ---------- 假的 Apps Script 服務 ----------
+function formatDate(d, tz, pattern) {
+  const p = {};
+  new Intl.DateTimeFormat('en-GB', {
+    timeZone: tz, year: 'numeric', month: '2-digit', day: '2-digit',
+    hour: '2-digit', minute: '2-digit', hourCycle: 'h23'
+  }).formatToParts(d).forEach(x => { p[x.type] = x.value; });
+  return pattern.replace('yyyy', p.year).replace('MM', p.month).replace('dd', p.day)
+    .replace('HH', p.hour).replace('mm', p.minute);
+}
+
+function loadBackend() {
+  const ss = makeSpreadsheet();
+  const lockLog = [];
+  let activeSheet = null;
+  const ui = {
+    prompts: [], alerts: [],
+    ButtonSet: { OK_CANCEL: 'oc' }, Button: { OK: 'ok' },
+    prompt(msg) { const v = this.prompts.shift(); return { getSelectedButton: () => 'ok', getResponseText: () => v }; },
+    alert(m) { this.alerts.push(m); return 'ok'; },
+    showModalDialog() { this.dialogShown = true; }
+  };
+  const ctx = {
+    console,
+    SpreadsheetApp: {
+      getActiveSpreadsheet: () => ss,
+      getActiveSheet: () => activeSheet,
+      getUi: () => ui,
+      flush() {}
+    },
+    LockService: { getScriptLock: () => ({ waitLock: ms => lockLog.push('lock' + ms), releaseLock: () => lockLog.push('unlock') }) },
+    Utilities: { formatDate, sleep() {} },
+    PropertiesService: { getScriptProperties: () => ({ getProperty: k => (k === 'ADMIN_PASSWORD' ? ctx._pw : null) }) },
+    Session: { getActiveUser: () => ({ getEmail: () => 'hr@example.com' }) },
+    HtmlService: { createHtmlOutput: () => ({ setWidth() { return this; }, setHeight() { return this; } }) },
+    ContentService: {
+      MimeType: { JSON: 'json' },
+      createTextOutput: s => ({ setMimeType: () => ({ body: s }) })
+    }
+  };
+  ctx._pw = 'secret123';
+  vm.createContext(ctx);
+  vm.runInContext(fs.readFileSync(path.join(__dirname, '..', 'Code.gs'), 'utf8'), ctx);
+  return {
+    ctx, ss, ui, lockLog,
+    setNow(iso) { ctx.nowDate_ = () => new Date(iso); },
+    setActive(name, row) { activeSheet = ss.sheets[name]; activeSheet._activeRow = row; },
+    post(body) { return JSON.parse(ctx.doPost({ postData: { contents: JSON.stringify(body) } }).body); }
+  };
+}
+
+// ---------- 測試 ----------
+let pass = 0, fail = 0;
+function check(name, cond, extra) {
+  if (cond) { pass++; console.log('  ✔ ' + name); }
+  else { fail++; console.log('  ✘ ' + name, extra !== undefined ? JSON.stringify(extra) : ''); }
+}
+const logRows = b => b.ss.sheets['領取紀錄'].data.slice(1);
+
+console.log('ping');
+{
+  const b = loadBackend();
+  const r = b.post({ action: 'ping' });
+  check('ping 回 ok 與設定秒數', r.ok === true && r.display_sec === 2 && r.dedupe_sec === 3, r);
+}
+
+console.log('正常掃碼 / 重複 / 不同餐別');
+{
+  const b = loadBackend();
+  b.setNow('2026-12-02T12:05:00+07:00');
+  let r = b.post({ action: 'scan', code: 'AAAAA22222' });
+  check('正常員工綠燈', r.color === 'green' && r.name === 'Nguyễn Văn A' && r.meal_zh === '午餐', r);
+  check('寫入一筆 card 紀錄', logRows(b).length === 1 && logRows(b)[0].join('|') === '2026-12-02|lunch|E0001|Nguyễn Văn A|12:05|card||', logRows(b));
+  check('檢查與寫入有加鎖 10 秒', b.lockLog.join(',') === 'lock10000,unlock', b.lockLog);
+
+  b.setNow('2026-12-02T12:40:00+07:00');
+  r = b.post({ action: 'scan', code: 'aaaaa22222 ' });
+  check('同人同餐再掃 → 已於 12:05 領過', r.color === 'red' && r.reason_zh === '已於 12:05 領過' && r.reason_vi === 'Đã nhận lúc 12:05', r);
+  check('沒有重複寫入', logRows(b).length === 1);
+
+  b.setNow('2026-12-02T18:00:00+07:00');
+  r = b.post({ action: 'scan', code: 'AAAAA22222' });
+  check('同人不同餐別可領', r.color === 'green' && r.meal_zh === '晚餐', r);
+
+  b.setNow('2026-12-03T12:00:00+07:00');
+  r = b.post({ action: 'scan', code: 'AAAAA22222' });
+  check('隔天同餐別可領', r.color === 'green' && logRows(b).length === 3, r);
+}
+
+console.log('紅燈原因');
+{
+  const b = loadBackend();
+  b.setNow('2026-12-02T12:00:00+07:00');
+  let r = b.post({ action: 'scan', code: 'ZZZZZZZZZZ' });
+  check('無效卡片', r.color === 'red' && r.reason_zh === '無效卡片' && r.reason_vi === 'Thẻ không hợp lệ', r);
+  r = b.post({ action: 'scan', code: 'BBBBB33333' });
+  check('無資格', r.color === 'red' && r.reason_zh === '無資格' && r.reason_vi === 'Không có quyền', r);
+  b.setNow('2026-12-02T15:00:00+07:00');
+  r = b.post({ action: 'scan', code: 'AAAAA22222' });
+  check('非領餐時段', r.color === 'red' && r.reason_zh === '非領餐時段' && r.reason_vi === 'Ngoài giờ nhận cơm', r);
+  r = b.post({ action: 'scan', code: '' });
+  check('空代碼 → 無效卡片', r.reason_zh === '無效卡片', r);
+  check('紅燈都沒有寫入', logRows(b).length === 0);
+  r = b.post({ action: 'nope' });
+  check('未知 action 回 ok:false', r.ok === false, r);
+}
+
+console.log('跨日夜班餐');
+{
+  const b = loadBackend();
+  b.setNow('2026-12-02T23:30:00+07:00');
+  let r = b.post({ action: 'scan', code: 'CCCCC44444' });
+  check('23:30 掃 → 夜班餐，日期 12-02', r.color === 'green' && r.meal_zh === '夜班餐' && logRows(b)[0][0] === '2026-12-02', logRows(b));
+  b.setNow('2026-12-03T00:30:00+07:00');
+  r = b.post({ action: 'scan', code: 'CCCCC44444' });
+  check('過午夜 00:30 再掃 → 算同一餐，已領過', r.color === 'red' && r.reason_zh === '已於 23:30 領過', r);
+  r = b.post({ action: 'scan', code: 'AAAAA22222' });
+  check('00:30 第一次掃 → 日期記前一天 12-02', r.color === 'green' && logRows(b)[1][0] === '2026-12-02', logRows(b));
+  b.setNow('2026-12-03T01:31:00+07:00');
+  r = b.post({ action: 'scan', code: 'CCCCC44444' });
+  check('01:31 超過結束時間 → 非領餐時段', r.reason_zh === '非領餐時段', r);
+  b.setNow('2026-12-03T23:05:00+07:00');
+  r = b.post({ action: 'scan', code: 'CCCCC44444' });
+  check('隔天 23:05 → 新的一餐可領，日期 12-03', r.color === 'green' && logRows(b)[2][0] === '2026-12-03', logRows(b));
+}
+
+console.log('時區');
+{
+  const b = loadBackend();
+  b.setNow('2026-12-02T05:00:00Z'); // UTC 05:00 = 越南 12:00
+  const r = b.post({ action: 'scan', code: 'AAAAA22222' });
+  check('UTC 05:00 依越南時間判為午餐 12:00', r.color === 'green' && r.time === '12:00', r);
+}
+
+console.log('補發 QR');
+{
+  const b = loadBackend();
+  b.setNow('2026-12-02T12:00:00+07:00');
+  b.setActive('員工名單', 2);
+  b.ui.prompts.push('遺失');
+  b.ctx.menuReissue();
+  const newCode = b.ss.sheets['員工名單'].data[1][3];
+  const rec = b.ss.sheets['補發紀錄'].data[1];
+  check('新代碼 10 碼且只含允許字元', /^[ABCDEFGHJKLMNPQRSTUVWXYZ23456789]{10}$/.test(newCode), newCode);
+  check('補發紀錄有舊碼、新碼、原因、操作人', rec && rec[3] === 'AAAAA22222' && rec[4] === newCode && rec[5] === '遺失' && rec[6] === 'hr@example.com', rec);
+  check('有顯示標籤視窗', b.ui.dialogShown === true);
+  let r = b.post({ action: 'scan', code: 'AAAAA22222' });
+  check('舊代碼 → 已停用卡片', r.color === 'red' && r.reason_zh === '已停用卡片' && r.reason_vi === 'Thẻ đã bị hủy', r);
+  r = b.post({ action: 'scan', code: newCode });
+  check('新代碼 → 綠燈', r.color === 'green' && r.name === 'Nguyễn Văn A', r);
+
+  // 在錯的分頁按補發 → 只提示，不改資料
+  b.setActive('領取紀錄', 2);
+  b.ctx.menuReissue();
+  check('不在員工名單分頁 → 不動作', b.ss.sheets['補發紀錄'].data.length === 2);
+
+  // 原因空白 → 取消
+  b.setActive('員工名單', 4);
+  b.ui.prompts.push('');
+  b.ctx.menuReissue();
+  check('原因空白 → 取消補發', b.ss.sheets['員工名單'].data[3][3] === 'CCCCC44444');
+}
+
+console.log('新進員工產生代碼');
+{
+  const b = loadBackend();
+  b.ss.sheets['員工名單'].data.push(['E0004', 'Phạm D', 'Kho', '', 'Y', '']);
+  b.ctx.menuFillNewCodes();
+  const c = b.ss.sheets['員工名單'].data[4][3];
+  check('空白代碼列已填入新碼', /^[ABCDEFGHJKLMNPQRSTUVWXYZ23456789]{10}$/.test(c), c);
+  check('其他員工代碼不變', b.ss.sheets['員工名單'].data[1][3] === 'AAAAA22222');
+}
+
+console.log('代碼不撞舊碼');
+{
+  const b = loadBackend();
+  b.ss.sheets['補發紀錄'].data.push(['x', 'E9', 'x', 'OLDCODE222', 'NEWCODE333', '', '']);
+  const used = b.ctx.collectUsedCodes_();
+  check('已用代碼包含名單現有碼與補發紀錄新舊碼', used.AAAAA22222 && used.OLDCODE222 && used.NEWCODE333);
+  const seen = {};
+  for (let i = 0; i < 2000; i++) b.ctx.newUniqueCode_(seen);
+  check('連續產生 2000 組不重複', Object.keys(seen).length === 2000);
+}
+
+console.log('手動補登');
+{
+  const b = loadBackend();
+  b.setNow('2026-12-02T12:00:00+07:00');
+  const base = { action: 'manual', password: 'secret123', emp_id: 'E0003', meal: 'lunch', reason: '忘記帶卡', source: 'manual', operator: '阿明' };
+  let r = b.post({ ...base, password: 'wrong' });
+  check('密碼錯誤 → 拒絕', r.color === 'red' && r.reason_zh === '密碼錯誤', r);
+  r = b.post({ ...base, operator: '' });
+  check('沒填操作人 → 拒絕', r.color === 'red' && r.reason_zh === '請填操作人', r);
+  r = b.post({ ...base, reason: '' });
+  check('沒填原因 → 拒絕', r.color === 'red' && r.reason_zh === '請填原因', r);
+  r = b.post({ ...base, source: 'card' });
+  check('來源不是 manual/paper → 拒絕', r.color === 'red' && r.reason_zh === '來源錯誤', r);
+  r = b.post({ ...base, emp_id: 'E9999' });
+  check('查無員工 → 拒絕', r.color === 'red' && r.reason_zh === '查無此員工編號', r);
+  check('以上都沒有寫入', logRows(b).length === 0);
+  r = b.post(base);
+  check('補登成功，日期預設今天', r.color === 'green' && logRows(b)[0].join('|') === '2026-12-02|lunch|E0003|Lê Văn C|12:00|manual|阿明|忘記帶卡', logRows(b));
+  r = b.post({ ...base });
+  check('同一餐再補登 → 已領過，不重複寫入', r.color === 'red' && r.reason_zh === '已於 12:00 領過' && logRows(b).length === 1, r);
+  r = b.post({ action: 'scan', code: 'CCCCC44444' });
+  check('補登後同一餐再刷卡 → 已領過', r.color === 'red' && r.reason_zh === '已於 12:00 領過', r);
+  r = b.post({ ...base, source: 'paper', date: '2026-12-01', reason: '斷網紙本' });
+  check('紙本補登前一天 → 寫入 paper 與指定日期', r.color === 'green' && logRows(b)[1][0] === '2026-12-01' && logRows(b)[1][5] === 'paper' && logRows(b)[1][6] === '阿明', logRows(b));
+  r = b.post({ ...base, date: '12/01/2026' });
+  check('日期格式錯 → 拒絕', r.reason_zh === '日期格式錯誤', r);
+  b.ctx._pw = null;
+  r = b.post(base);
+  check('未設定 ADMIN_PASSWORD → 拒絕', r.reason_zh === '尚未設定管理密碼', r);
+}
+
+console.log('stats');
+{
+  const b = loadBackend();
+  b.setNow('2026-12-02T12:00:00+07:00');
+  b.post({ action: 'scan', code: 'AAAAA22222' });
+  b.post({ action: 'scan', code: 'CCCCC44444' });
+  b.ss.sheets['領取紀錄'].data.push(['2026-12-01', 'lunch', 'E0009', 'x', '12:00', 'card', '', '']);
+  b.setNow('2026-12-02T18:00:00+07:00');
+  b.post({ action: 'scan', code: 'AAAAA22222' });
+  b.setNow('2026-12-02T18:10:00+07:00');
+  const r = b.post({ action: 'stats' });
+  check('目前餐別為晚餐、已領 1', r.ok && r.current.code === 'dinner' && r.current.count === 1, r);
+  check('今日午餐 2、晚餐 1、夜班 0（不算前一天）', r.meals.map(m => m.count).join(',') === '2,1,0' && r.date === '2026-12-02', r);
+  b.setNow('2026-12-03T00:30:00+07:00');
+  const r2 = b.post({ action: 'stats' });
+  check('00:30 → 目前是夜班餐、日期仍是 12-02', r2.current.code === 'night' && r2.date === '2026-12-02', r2);
+}
+
+console.log('24 小時連續時段（預設值）');
+{
+  const b = loadBackend();
+  b.ss.sheets['餐別設定'].data.splice(1, 3,
+    ['lunch', '午餐', 'Bữa trưa', '06:00', '15:59'],
+    ['dinner', '晚餐', 'Bữa tối', '16:00', '21:59'],
+    ['night', '夜班餐', 'Bữa đêm', '22:00', '05:59']);
+  const bad = [];
+  for (let h = 0; h < 24; h++) for (const mm of ['00', '30', '59']) {
+    b.setNow(`2026-12-02T${String(h).padStart(2, '0')}:${mm}:00+07:00`);
+    if (!b.post({ action: 'stats' }).current) bad.push(h + ':' + mm);
+  }
+  check('一天任何時間都歸到某一餐（不會非時段）', bad.length === 0, bad);
+  b.setNow('2026-12-03T05:59:00+07:00');
+  const s = b.post({ action: 'stats' });
+  check('05:59 → 夜班餐，算前一天 12-02', s.current.code === 'night' && s.date === '2026-12-02', s);
+  b.setNow('2026-12-03T06:00:00+07:00');
+  const s2 = b.post({ action: 'stats' });
+  check('06:00 → 午餐，日期 12-03', s2.current.code === 'lunch' && s2.date === '2026-12-03', s2);
+}
+
+console.log(`\n結果：${pass} 通過，${fail} 失敗`);
+process.exit(fail ? 1 : 0);

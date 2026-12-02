@@ -1,0 +1,400 @@
+<!doctype html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
+<title>領便當刷卡 / Quét thẻ nhận cơm</title>
+<style>
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  html, body { height: 100%; background: #000; color: #fff;
+    font-family: Arial, "Microsoft JhengHei", "Noto Sans TC", sans-serif; overflow: hidden; }
+
+  /* 頂部狀態列 */
+  #status { position: fixed; top: 0; left: 0; right: 0; z-index: 10;
+    padding: 10px 14px; font-size: 18px; font-weight: bold; background: #1e3a5f;
+    display: flex; justify-content: space-between; align-items: center; }
+  #status.offline { background: #c00; font-size: 20px; text-align: center; justify-content: center; }
+  #status .r { display: flex; align-items: center; gap: 10px; }
+  #manualBtn { font-size: 14px; padding: 4px 10px; border: 1px solid #fff; border-radius: 6px;
+    background: transparent; color: #fff; }
+
+  /* 手動補登視窗 */
+  #manual { position: fixed; inset: 0; z-index: 40; background: #111; display: none;
+    overflow-y: auto; padding: 16px; }
+  #manual h2 { font-size: 22px; margin-bottom: 12px; }
+  #manual label { display: block; font-size: 16px; margin: 12px 0 4px; }
+  #manual input, #manual select { width: 100%; font-size: 20px; padding: 10px; border-radius: 8px; border: 0; }
+  #manual .src { display: flex; gap: 10px; }
+  #manual .src label { flex: 1; margin: 0; padding: 12px; background: #333; border-radius: 8px; text-align: center; }
+  #manual .src input { width: auto; }
+  #manual .btns { display: flex; gap: 12px; margin-top: 20px; }
+  #manual .btns button { flex: 1; font-size: 20px; padding: 14px; border: 0; border-radius: 10px; font-weight: bold; }
+  #mSubmit { background: #1e88e5; color: #fff; }
+  #mCancel { background: #555; color: #fff; }
+  #mMsg { margin-top: 14px; font-size: 18px; color: #ffb3b3; }
+  #wakeWarn { position: fixed; top: 48px; left: 0; right: 0; z-index: 10; display: none;
+    background: #b36b00; color: #fff; font-size: 15px; padding: 6px 12px; text-align: center; }
+
+  /* 相機畫面 */
+  #cam { position: fixed; inset: 0; }
+  #video, #reader { width: 100%; height: 100%; object-fit: cover; }
+  #reader video { object-fit: cover; }
+  #hint { position: fixed; bottom: 0; left: 0; right: 0; padding: 16px; text-align: center;
+    font-size: 22px; background: rgba(0,0,0,.6); }
+  #frame { position: fixed; left: 50%; top: 50%; width: 64vw; height: 64vw;
+    transform: translate(-50%,-50%); border: 4px solid rgba(255,255,255,.8); border-radius: 16px;
+    pointer-events: none; }
+
+  /* 結果畫面（全螢幕） */
+  #result { position: fixed; inset: 0; z-index: 20; display: none; flex-direction: column;
+    align-items: center; justify-content: center; text-align: center; padding: 24px; }
+  #result.green { display: flex; background: #0a8a2a; }
+  #result.red { display: flex; background: #c40000; }
+  #result.wait { display: flex; background: #333; }
+  .big { font-size: 13vw; font-weight: bold; line-height: 1.15; word-break: break-word; }
+  .mid { font-size: 7vw; margin-top: 14px; line-height: 1.3; }
+  .small { font-size: 5vw; margin-top: 18px; opacity: .9; }
+
+  /* 第一次開啟說明 */
+  #intro { position: fixed; inset: 0; z-index: 30; background: #111; display: flex;
+    flex-direction: column; align-items: center; justify-content: center; padding: 28px; text-align: center; }
+  #intro p { font-size: 20px; line-height: 1.6; margin-bottom: 18px; }
+  #intro button { font-size: 26px; padding: 18px 40px; border: 0; border-radius: 12px;
+    background: #1e88e5; color: #fff; font-weight: bold; }
+  #intro .err { color: #ff6b6b; font-size: 18px; margin-top: 18px; }
+</style>
+</head>
+<body>
+
+<div id="status"></div>
+<div id="wakeWarn">無法保持螢幕常亮，請到手機設定關閉自動鎖定<br>Không giữ được màn hình sáng, hãy tắt tự động khóa</div>
+
+<div id="cam">
+  <video id="video" playsinline muted></video>
+  <div id="reader" style="display:none"></div>
+  <div id="frame"></div>
+  <div id="hint">請出示 QR Code / Vui lòng đưa mã QR</div>
+</div>
+
+<div id="result"></div>
+
+<div id="manual">
+  <h2>手動補登 / Ghi bổ sung</h2>
+  <label>管理密碼 / Mật khẩu</label>
+  <input id="mPw" type="password" autocomplete="off">
+  <label>員工編號 / Mã nhân viên</label>
+  <input id="mEmp" autocapitalize="characters" autocomplete="off">
+  <label>餐別 / Bữa ăn</label>
+  <select id="mMeal"></select>
+  <label>日期 / Ngày</label>
+  <input id="mDate" type="date">
+  <label>來源 / Nguồn</label>
+  <div class="src">
+    <label><input type="radio" name="mSrc" value="manual" checked> 現場手動<br>Thủ công</label>
+    <label><input type="radio" name="mSrc" value="paper"> 紙本簽名表<br>Sổ ký tên</label>
+  </div>
+  <label>操作人 / Người thao tác</label>
+  <input id="mOp" autocomplete="off">
+  <label>原因 / Lý do</label>
+  <input id="mReason" autocomplete="off" placeholder="例：忘記帶卡 / Quên thẻ">
+  <div class="btns">
+    <button id="mCancel">取消 / Hủy</button>
+    <button id="mSubmit">送出 / Gửi</button>
+  </div>
+  <div id="mMsg"></div>
+</div>
+
+<div id="intro">
+  <p>此頁面需要使用相機掃描員工卡 QR Code。<br>按下「開始」後，請選擇「允許」使用相機。</p>
+  <p>Trang này cần dùng camera để quét mã QR trên thẻ.<br>Nhấn "Bắt đầu" rồi chọn "Cho phép" camera.</p>
+  <button id="startBtn">開始 / Bắt đầu</button>
+  <div class="err" id="introErr"></div>
+</div>
+
+<script>
+// ===== 請填入 Apps Script 部署網址 =====
+const API_URL = "請填入 Apps Script 部署網址";
+
+// 預設值，連上後會用「設定」分頁的值覆蓋
+let DISPLAY_SEC = 2;   // 結果畫面停留秒數
+let DEDUPE_SEC = 3;    // 同一代碼重複掃描忽略秒數
+const PING_SEC = 15;   // 連線檢查間隔
+
+let busy = false;            // 正在送出或顯示結果時不處理新掃描
+let lastCode = '', lastTime = 0;
+let online = true;
+let audioCtx = null;
+let wakeLock = null;
+let stats = null;            // 後端 stats 結果
+const STATS_SEC = 30;        // 已領人數更新間隔
+
+const $ = id => document.getElementById(id);
+
+// ---------- 後端呼叫（text/plain 避免 CORS 預檢） ----------
+async function api(body, timeoutMs = 15000) {
+  const ctrl = new AbortController();
+  const t = setTimeout(() => ctrl.abort(), timeoutMs);
+  try {
+    const r = await fetch(API_URL, {
+      method: 'POST',
+      headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+      body: JSON.stringify(body),
+      signal: ctrl.signal
+    });
+    return await r.json();
+  } finally {
+    clearTimeout(t);
+  }
+}
+
+// ---------- 連線狀態 ----------
+function renderStatus() {
+  const st = $('status');
+  if (!online) {
+    st.className = 'offline';
+    st.innerHTML = '系統離線，請改用紙本簽名表<br>Mất kết nối, dùng sổ ký tên';
+    return;
+  }
+  st.className = '';
+  const c = stats && stats.current;
+  const left = c ? `${esc(c.zh)} ${esc(c.vi)}｜已領 Đã nhận ${c.count}` : '領便當 / Nhận cơm';
+  st.innerHTML = `<span>${left}</span><span class="r"><span>●</span><button id="manualBtn">補登</button></span>`;
+  $('manualBtn').onclick = openManual;
+}
+
+function setOnline(ok) {
+  if (ok === online && $('status').innerHTML) return;
+  online = ok;
+  renderStatus();
+}
+
+async function loadStats() {
+  try {
+    const r = await api({ action: 'stats' }, 15000);
+    if (r && r.ok) { stats = r; online = true; renderStatus(); }
+  } catch (e) { /* 連線狀態交給 ping 判斷 */ }
+}
+
+async function ping() {
+  if (!navigator.onLine) { setOnline(false); return; }
+  try {
+    const r = await api({ action: 'ping' }, 10000);
+    if (r && r.ok) {
+      if (r.display_sec) DISPLAY_SEC = r.display_sec;
+      if (r.dedupe_sec) DEDUPE_SEC = r.dedupe_sec;
+      setOnline(true);
+    } else setOnline(false);
+  } catch (e) { setOnline(false); }
+}
+
+window.addEventListener('offline', () => setOnline(false));
+window.addEventListener('online', ping);
+
+// ---------- 提示音（Web Audio，不用音檔） ----------
+function beep(ok) {
+  if (!audioCtx) return;
+  const notes = ok ? [[880, 0, 0.15]] : [[300, 0, 0.25], [220, 0.3, 0.35]];
+  notes.forEach(([f, start, dur]) => {
+    const o = audioCtx.createOscillator(), g = audioCtx.createGain();
+    o.type = ok ? 'sine' : 'square';
+    o.frequency.value = f;
+    g.gain.value = 0.4;
+    o.connect(g); g.connect(audioCtx.destination);
+    const t0 = audioCtx.currentTime + start;
+    o.start(t0); o.stop(t0 + dur);
+  });
+}
+
+// ---------- 結果畫面 ----------
+function esc(s) { return String(s || '').replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c])); }
+
+function showResult(r) {
+  const el = $('result');
+  if (r.color === 'green') {
+    el.className = 'green';
+    el.innerHTML =
+      `<div class="big">${esc(r.name)}</div>` +
+      `<div class="mid">${esc(r.dept)}</div>` +
+      `<div class="mid">${esc(r.meal_zh)} / ${esc(r.meal_vi)}</div>` +
+      `<div class="small">${r.reason_zh ? esc(r.reason_zh) + '<br>' + esc(r.reason_vi) : esc(r.time)}</div>`;
+    beep(true);
+  } else {
+    el.className = 'red';
+    el.innerHTML =
+      `<div class="big">${esc(r.reason_zh)}</div>` +
+      `<div class="mid">${esc(r.reason_vi)}</div>` +
+      (r.name ? `<div class="small">${esc(r.name)} ${esc(r.dept)}</div>` : '');
+    beep(false);
+  }
+  // 回到掃描；補登視窗開著時保持暫停
+  setTimeout(() => { el.className = ''; busy = $('manual').style.display === 'block'; }, DISPLAY_SEC * 1000);
+}
+
+// ---------- 掃到代碼 ----------
+async function onCode(code) {
+  code = String(code || '').trim();
+  if (!code || busy) return;
+  const now = Date.now();
+  if (code === lastCode && now - lastTime < DEDUPE_SEC * 1000) return;  // 同一張卡 3 秒內只算一次
+  lastCode = code; lastTime = now;
+  busy = true;
+
+  $('result').className = 'wait';
+  $('result').innerHTML = '<div class="mid">處理中… / Đang xử lý…</div>';
+  try {
+    const r = await api({ action: 'scan', code });
+    if (!r || !r.ok) throw new Error(r && r.error || 'server error');
+    setOnline(true);
+    showResult(r);
+    if (r.color === 'green') loadStats();
+  } catch (e) {
+    setOnline(false);
+    showResult({ color: 'red', reason_zh: '連線失敗，請改用紙本', reason_vi: 'Lỗi kết nối, dùng sổ ký tên' });
+  }
+  lastTime = Date.now();  // 從結果出來後重新計算 3 秒
+}
+
+// ---------- 相機掃描 ----------
+async function startBarcodeDetector() {
+  const detector = new BarcodeDetector({ formats: ['qr_code'] });
+  const stream = await navigator.mediaDevices.getUserMedia({
+    video: { facingMode: 'environment', width: { ideal: 1280 }, height: { ideal: 720 } }, audio: false
+  });
+  const video = $('video');
+  video.srcObject = stream;
+  await video.play();
+
+  const loop = async () => {
+    if (!busy && video.readyState >= 2) {
+      try {
+        const codes = await detector.detect(video);
+        if (codes.length) onCode(codes[0].rawValue);
+      } catch (e) { /* 單次偵測失敗忽略 */ }
+    }
+    setTimeout(loop, 200);
+  };
+  loop();
+}
+
+function loadScript(src) {
+  return new Promise((ok, fail) => {
+    const s = document.createElement('script');
+    s.src = src; s.onload = ok; s.onerror = fail;
+    document.head.appendChild(s);
+  });
+}
+
+// 不支援 BarcodeDetector 時退回 html5-qrcode（鎖定版本，只開 QR）
+async function startHtml5Qrcode() {
+  await loadScript('https://cdnjs.cloudflare.com/ajax/libs/html5-qrcode/2.3.8/html5-qrcode.min.js');
+  $('video').style.display = 'none';
+  $('reader').style.display = 'block';
+  const q = new Html5Qrcode('reader', { formatsToSupport: [Html5QrcodeSupportedFormats.QR_CODE], verbose: false });
+  await q.start({ facingMode: 'environment' }, { fps: 8 }, text => onCode(text), () => {});
+}
+
+async function startCamera() {
+  let useNative = false;
+  if ('BarcodeDetector' in window) {
+    try {
+      const fmts = await BarcodeDetector.getSupportedFormats();
+      useNative = fmts.includes('qr_code');
+    } catch (e) {}
+  }
+  if (useNative) await startBarcodeDetector();
+  else await startHtml5Qrcode();
+}
+
+// ---------- 螢幕常亮 ----------
+async function requestWakeLock() {
+  try {
+    if (!('wakeLock' in navigator)) throw new Error('not supported');
+    wakeLock = await navigator.wakeLock.request('screen');
+    $('wakeWarn').style.display = 'none';
+  } catch (e) {
+    $('wakeWarn').style.display = 'block';
+  }
+}
+document.addEventListener('visibilitychange', () => {
+  if (document.visibilityState === 'visible') { requestWakeLock(); ping(); }
+});
+
+// ---------- 手動補登 ----------
+function openManual() {
+  if (!stats) { loadStats(); }
+  const sel = $('mMeal');
+  sel.innerHTML = (stats ? stats.meals : []).map(m =>
+    `<option value="${esc(m.code)}">${esc(m.zh)} / ${esc(m.vi)}</option>`).join('');
+  if (stats && stats.current) sel.value = stats.current.code;
+  $('mDate').value = stats ? stats.date : '';
+  $('mPw').value = ''; $('mEmp').value = ''; $('mReason').value = ''; $('mMsg').textContent = '';
+  $('mOp').value = localStorage.getItem('operator') || '';   // 只記操作人，不記密碼
+  busy = true;   // 補登時暫停掃描
+  $('manual').style.display = 'block';
+}
+
+function closeManual() {
+  $('manual').style.display = 'none';
+  $('mPw').value = '';
+  busy = false;
+}
+
+$('mCancel').onclick = closeManual;
+$('mSubmit').onclick = async () => {
+  const body = {
+    action: 'manual',
+    password: $('mPw').value,
+    emp_id: $('mEmp').value.trim().toUpperCase(),
+    meal: $('mMeal').value,
+    date: $('mDate').value,
+    source: document.querySelector('input[name=mSrc]:checked').value,
+    operator: $('mOp').value.trim(),
+    reason: $('mReason').value.trim()
+  };
+  if (!body.password || !body.emp_id || !body.meal || !body.operator || !body.reason) {
+    $('mMsg').textContent = '請填寫所有欄位 / Vui lòng điền đủ thông tin';
+    return;
+  }
+  localStorage.setItem('operator', body.operator);
+  $('mSubmit').disabled = true;
+  $('mMsg').textContent = '送出中… / Đang gửi…';
+  try {
+    const r = await api(body);
+    if (!r || !r.ok) throw new Error(r && r.error || 'server error');
+    if (r.color === 'green') {
+      $('manual').style.display = 'none';
+      $('mPw').value = '';
+      showResult(r);        // 顯示綠燈後自動回到掃描（會解除 busy）
+      loadStats();
+    } else {
+      $('mMsg').textContent = r.reason_zh + ' / ' + r.reason_vi;
+    }
+  } catch (e) {
+    $('mMsg').textContent = '連線失敗，請稍後再試 / Lỗi kết nối, thử lại sau';
+  } finally {
+    $('mSubmit').disabled = false;
+  }
+};
+
+// ---------- 開始 ----------
+$('startBtn').onclick = async () => {
+  $('introErr').textContent = '';
+  // 提示音需要使用者點擊後才能啟用
+  try { audioCtx = new (window.AudioContext || window.webkitAudioContext)(); } catch (e) {}
+  try {
+    await startCamera();
+    $('intro').style.display = 'none';
+    requestWakeLock();
+  } catch (e) {
+    $('introErr').innerHTML = '無法開啟相機，請確認已允許相機權限後重新整理。<br>Không mở được camera, hãy cho phép camera rồi tải lại trang.<br><small>' + esc(e.message || e) + '</small>';
+  }
+};
+
+renderStatus();
+ping();
+loadStats();
+setInterval(ping, PING_SEC * 1000);
+setInterval(loadStats, STATS_SEC * 1000);
+</script>
+</body>
+</html>

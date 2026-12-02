@@ -1,0 +1,9 @@
+# 產生的代碼與標籤（含真實員工資料，不要上傳）
+employee_codes.csv
+employees.csv
+labels.pdf
+*.pdf
+# 測試輸出
+tests/out_*
+tests/*.png
+__pycache__/
