@@ -6,7 +6,7 @@ http.createServer((req, res) => {
   if (req.method === 'GET' && req.url === '/toggle') { offline = !offline; res.end('offline=' + offline); return; }
   if (req.method === 'GET') {
     const html = fs.readFileSync(path.join(__dirname, '..', 'index.html'), 'utf8')
-      .replace('"請填入 Apps Script 部署網址"', '"http://localhost:8765/api"');
+      .replace(/const API_URL = "[^"]*";/, 'const API_URL = "http://localhost:8765/api";');
     res.setHeader('Content-Type', 'text/html; charset=utf-8'); res.end(html); return;
   }
   let b = ''; req.on('data', d => b += d); req.on('end', () => {
