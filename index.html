@@ -14,6 +14,7 @@
     padding: 10px 14px; font-size: 18px; font-weight: bold; background: #1e3a5f;
     display: flex; justify-content: space-between; align-items: center; }
   #status.offline { background: #c00; font-size: 20px; text-align: center; justify-content: center; }
+  #status.warn { background: #e67e00; font-size: 18px; text-align: center; justify-content: center; }
   #status .r { display: flex; align-items: center; gap: 10px; }
   #manualBtn { font-size: 14px; padding: 4px 10px; border: 1px solid #fff; border-radius: 6px;
     background: transparent; color: #fff; }
@@ -50,7 +51,6 @@
     align-items: center; justify-content: center; text-align: center; padding: 24px; }
   #result.green { display: flex; background: #0a8a2a; }
   #result.red { display: flex; background: #c40000; }
-  #result.wait { display: flex; background: #333; }
   .big { font-size: 13vw; font-weight: bold; line-height: 1.15; word-break: break-word; }
   .mid { font-size: 7vw; margin-top: 14px; line-height: 1.3; }
   .small { font-size: 5vw; margin-top: 18px; opacity: .9; }
@@ -62,6 +62,8 @@
   #intro button { font-size: 26px; padding: 18px 40px; border: 0; border-radius: 12px;
     background: #1e88e5; color: #fff; font-weight: bold; }
   #intro .err { color: #ff6b6b; font-size: 18px; margin-top: 18px; }
+  #intro input { font-size: 22px; padding: 12px; border-radius: 10px; border: 0; width: 80%; max-width: 360px;
+    margin-bottom: 18px; text-align: center; }
 </style>
 </head>
 <body>
@@ -107,31 +109,54 @@
 <div id="intro">
   <p>此頁面需要使用相機掃描員工卡 QR Code。<br>按下「開始」後，請選擇「允許」使用相機。</p>
   <p>Trang này cần dùng camera để quét mã QR trên thẻ.<br>Nhấn "Bắt đầu" rồi chọn "Cho phép" camera.</p>
+  <div id="keyBox" style="display:none">
+    <p>第一次使用：請輸入裝置密碼<br>Lần đầu: nhập mật khẩu thiết bị</p>
+    <input id="keyInput" type="password" autocomplete="off">
+  </div>
   <button id="startBtn">開始 / Bắt đầu</button>
   <div class="err" id="introErr"></div>
 </div>
 
 <script>
-// ===== 請填入 Apps Script 部署網址 =====
+// ===== Apps Script 部署網址 =====
 const API_URL = "https://script.google.com/macros/s/AKfycbw3w_U-k_TGQ9QPftW7TsB_wjzlHsWE30k9CJj2FkDRDs85g98EfqtodMBUfIhbUShAmg/exec";
 
-// 預設值，連上後會用「設定」分頁的值覆蓋
-let DISPLAY_SEC = 2;   // 結果畫面停留秒數
-let DEDUPE_SEC = 3;    // 同一代碼重複掃描忽略秒數
-const PING_SEC = 15;   // 連線檢查間隔
+/*
+ * 運作方式：
+ *  1. 開啟時下載核可名單（sync）存在手機上，之後每 10 分鐘自動更新
+ *  2. 刷卡時在手機上直接比對，馬上顯示綠燈／紅燈
+ *  3. 綠燈紀錄先存手機（待上傳），背景送到 Google Sheet；斷網時累積，恢復後自動補傳
+ *  名單裡只有 QR 代碼的 SHA-256，不含代碼本身
+ */
+let DISPLAY_SEC = 2;         // 結果畫面停留秒數（同步後用「設定」分頁的值）
+let DEDUPE_SEC = 3;          // 同一代碼重複掃描忽略秒數
+const PING_SEC = 15;         // 連線檢查間隔
+const SYNC_MIN = 10;         // 名單自動更新間隔（分鐘）
+const FLUSH_SEC = 10;        // 待上傳紀錄重送間隔
 
-let busy = false;            // 正在送出或顯示結果時不處理新掃描
+const LS = { key: 'meal_device_key', data: 'meal_data', queue: 'meal_queue', taken: 'meal_taken_local', op: 'operator' };
+const load = k => { try { return JSON.parse(localStorage.getItem(k)); } catch (e) { return null; } };
+const save = (k, v) => localStorage.setItem(k, JSON.stringify(v));
+
+let deviceKey = localStorage.getItem(LS.key) || '';
+let data = load(LS.data);              // 同步下來的名單
+let queue = load(LS.queue) || [];      // 待上傳 [{id,date,meal,time}]
+let takenLocal = load(LS.taken) || []; // 這支手機刷過的（含已上傳），重開頁面也不會重複領
+let empByHash = {}, retiredSet = new Set();
+
+let busy = false;
 let lastCode = '', lastTime = 0;
 let online = true;
+let authError = false;
 let audioCtx = null;
-let wakeLock = null;
-let stats = null;            // 後端 stats 結果
-const STATS_SEC = 30;        // 已領人數更新間隔
+let flushing = false;
+let cameraStarted = false;
 
 const $ = id => document.getElementById(id);
+function esc(s) { return String(s || '').replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c])); }
 
 // ---------- 後端呼叫（text/plain 避免 CORS 預檢） ----------
-async function api(body, timeoutMs = 15000) {
+async function api(body, timeoutMs = 20000) {
   const ctrl = new AbortController();
   const t = setTimeout(() => ctrl.abort(), timeoutMs);
   try {
@@ -147,47 +172,149 @@ async function api(body, timeoutMs = 15000) {
   }
 }
 
-// ---------- 連線狀態 ----------
+// ---------- 時間（越南時區；用伺服器時間校正手機時鐘） ----------
+function nowMs() { return Date.now() + ((data && data.offset) || 0); }
+function partsAt(ms) {
+  const p = {};
+  new Intl.DateTimeFormat('en-GB', { timeZone: (data && data.tz) || 'Asia/Ho_Chi_Minh', year: 'numeric', month: '2-digit',
+    day: '2-digit', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }).formatToParts(new Date(ms)).forEach(x => { p[x.type] = x.value; });
+  return { date: `${p.year}-${p.month}-${p.day}`, hm: `${p.hour}:${p.minute}`, min: +p.hour * 60 + +p.minute };
+}
+const toMin = s => { const m = String(s).match(/^(\d{1,2}):(\d{2})/); return m ? +m[1] * 60 + +m[2] : null; };
+
+// 目前餐別；跨日餐別過了午夜，日期算前一天
+function currentMeal() {
+  if (!data) return null;
+  const n = partsAt(nowMs()), y = partsAt(nowMs() - 86400000);
+  for (const m of data.meals) {
+    const s = toMin(m.start), e = toMin(m.end);
+    if (s === null || e === null) continue;
+    let date = null;
+    if (s <= e) { if (n.min >= s && n.min <= e) date = n.date; }
+    else if (n.min >= s) date = n.date;
+    else if (n.min <= e) date = y.date;
+    if (date) return Object.assign({}, m, { date });
+  }
+  return null;
+}
+
+function takenTime(date, meal, id) {
+  const hit = x => x.date === date && x.meal === meal && x.id === id;
+  const a = takenLocal.find(hit) || (data ? data.taken.find(hit) : null);
+  return a ? a.time : null;
+}
+
+function takenCount(date, meal) {
+  const ids = new Set();
+  (data ? data.taken : []).concat(takenLocal).forEach(x => { if (x.date === date && x.meal === meal) ids.add(x.id); });
+  return ids.size;
+}
+
+async function sha256(s) {
+  const buf = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(s));
+  return Array.from(new Uint8Array(buf)).map(b => b.toString(16).padStart(2, '0')).join('');
+}
+
+// ---------- 名單同步 ----------
+function indexData() {
+  empByHash = {};
+  retiredSet = new Set();
+  if (!data) return;
+  data.employees.forEach(e => { empByHash[e.h] = e; });
+  data.retired.forEach(h => retiredSet.add(h));
+  DISPLAY_SEC = data.display_sec || 2;
+  DEDUPE_SEC = data.dedupe_sec || 3;
+}
+
+async function sync() {
+  if (!deviceKey) return false;
+  try {
+    const t0 = Date.now();
+    const r = await api({ action: 'sync', key: deviceKey }, 30000);
+    if (r && r.ok) {
+      r.offset = r.server_time - Math.round((t0 + Date.now()) / 2);
+      r.synced_at = Date.now();
+      data = r;
+      save(LS.data, data);
+      indexData();
+      // 這支手機的紀錄只留今天和昨天
+      const y = partsAt(nowMs() - 86400000).date;
+      takenLocal = takenLocal.filter(x => x.date >= y);
+      save(LS.taken, takenLocal);
+      online = true; authError = false;
+      renderStatus();
+      return true;
+    }
+    if (r && r.auth === false) { authError = true; renderStatus(); }
+    return false;
+  } catch (e) {
+    online = false;
+    renderStatus();
+    return false;
+  }
+}
+
+// ---------- 背景上傳 ----------
+async function flushQueue() {
+  if (flushing || !queue.length || !deviceKey) return;
+  flushing = true;
+  const batch = queue.slice(0, 50);
+  try {
+    const r = await api({ action: 'record', key: deviceKey, items: batch }, 30000);
+    if (r && r.ok) {
+      // written / dup / error 都算處理完（error＝員工已被刪除等，無法寫入）
+      queue = queue.slice(batch.length);
+      save(LS.queue, queue);
+      online = true;
+      if (r.results.includes('error')) console.warn('部分紀錄無法寫入', batch, r.results);
+    } else if (r && r.auth === false) {
+      authError = true;
+    }
+  } catch (e) {
+    online = false;
+  } finally {
+    flushing = false;
+    renderStatus();
+  }
+  if (queue.length && online && !authError) setTimeout(flushQueue, 500);
+}
+
+// ---------- 狀態列 ----------
 function renderStatus() {
   const st = $('status');
-  if (!online) {
+  if (authError) {
     st.className = 'offline';
-    st.innerHTML = '系統離線，請改用紙本簽名表<br>Mất kết nối, dùng sổ ký tên';
+    st.innerHTML = '裝置密碼錯誤，請重新設定<br>Sai mật khẩu thiết bị';
+    return;
+  }
+  if (!data) {
+    st.className = 'offline';
+    st.innerHTML = '尚未下載名單，請連上網路，否則改用紙本簽名表<br>Chưa có danh sách, hãy kết nối mạng hoặc dùng sổ ký tên';
+    return;
+  }
+  if (!online) {
+    st.className = 'warn';
+    st.innerHTML = `離線中，可繼續刷卡｜待上傳 ${queue.length} 筆<br>Mất mạng, vẫn quét được｜Chờ gửi ${queue.length}`;
     return;
   }
   st.className = '';
-  const c = stats && stats.current;
-  const left = c ? `${esc(c.zh)} ${esc(c.vi)}｜已領 Đã nhận ${c.count}` : '領便當 / Nhận cơm';
-  st.innerHTML = `<span>${left}</span><span class="r"><span>●</span><button id="manualBtn">補登</button></span>`;
+  const m = currentMeal();
+  const left = m ? `${esc(m.zh)} ${esc(m.vi)}｜已領 Đã nhận ${takenCount(m.date, m.code)}` : '領便當 / Nhận cơm';
+  const pend = queue.length ? `<span>待傳 ${queue.length}</span>` : '';
+  st.innerHTML = `<span>${left}</span><span class="r">${pend}<span>●</span><button id="manualBtn">補登</button></span>`;
   $('manualBtn').onclick = openManual;
 }
 
-function setOnline(ok) {
-  if (ok === online && $('status').innerHTML) return;
-  online = ok;
-  renderStatus();
-}
-
-async function loadStats() {
-  try {
-    const r = await api({ action: 'stats' }, 15000);
-    if (r && r.ok) { stats = r; online = true; renderStatus(); }
-  } catch (e) { /* 連線狀態交給 ping 判斷 */ }
-}
-
 async function ping() {
-  if (!navigator.onLine) { setOnline(false); return; }
+  if (!navigator.onLine) { online = false; renderStatus(); return; }
   try {
     const r = await api({ action: 'ping' }, 10000);
-    if (r && r.ok) {
-      if (r.display_sec) DISPLAY_SEC = r.display_sec;
-      if (r.dedupe_sec) DEDUPE_SEC = r.dedupe_sec;
-      setOnline(true);
-    } else setOnline(false);
-  } catch (e) { setOnline(false); }
+    online = !!(r && r.ok);
+  } catch (e) { online = false; }
+  renderStatus();
+  if (online) flushQueue();
 }
-
-window.addEventListener('offline', () => setOnline(false));
+window.addEventListener('offline', () => { online = false; renderStatus(); });
 window.addEventListener('online', ping);
 
 // ---------- 提示音（Web Audio，不用音檔） ----------
@@ -206,8 +333,6 @@ function beep(ok) {
 }
 
 // ---------- 結果畫面 ----------
-function esc(s) { return String(s || '').replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c])); }
-
 function showResult(r) {
   const el = $('result');
   if (r.color === 'green') {
@@ -230,27 +355,41 @@ function showResult(r) {
   setTimeout(() => { el.className = ''; busy = $('manual').style.display === 'block'; }, DISPLAY_SEC * 1000);
 }
 
-// ---------- 掃到代碼 ----------
-async function onCode(code) {
-  code = String(code || '').trim();
+const red = (zh, vi, emp) => ({ color: 'red', reason_zh: zh, reason_vi: vi, name: emp ? emp.name : '', dept: emp ? emp.dept : '' });
+
+// ---------- 掃到代碼：全部在手機上判斷 ----------
+async function onCode(raw) {
+  const code = String(raw || '').trim().toUpperCase();
   if (!code || busy) return;
   const now = Date.now();
   if (code === lastCode && now - lastTime < DEDUPE_SEC * 1000) return;  // 同一張卡 3 秒內只算一次
   lastCode = code; lastTime = now;
   busy = true;
 
-  $('result').className = 'wait';
-  $('result').innerHTML = '<div class="mid">處理中… / Đang xử lý…</div>';
-  try {
-    const r = await api({ action: 'scan', code });
-    if (!r || !r.ok) throw new Error(r && r.error || 'server error');
-    setOnline(true);
-    showResult(r);
-    if (r.color === 'green') loadStats();
-  } catch (e) {
-    setOnline(false);
-    showResult({ color: 'red', reason_zh: '連線失敗，請改用紙本', reason_vi: 'Lỗi kết nối, dùng sổ ký tên' });
+  let r;
+  if (!data) {
+    r = red('尚未下載名單', 'Chưa có danh sách');
+  } else {
+    const h = await sha256(code);
+    const emp = empByHash[h];
+    const meal = currentMeal();
+    if (!emp) r = retiredSet.has(h) ? red('已停用卡片', 'Thẻ đã bị hủy') : red('無效卡片', 'Thẻ không hợp lệ');
+    else if (!emp.ok) r = red('無資格', 'Không có quyền', emp);
+    else if (!meal) r = red('非領餐時段', 'Ngoài giờ nhận cơm', emp);
+    else {
+      const prev = takenTime(meal.date, meal.code, emp.id);
+      if (prev) r = red('已於 ' + prev + ' 領過', 'Đã nhận lúc ' + prev, emp);
+      else {
+        const rec = { id: emp.id, date: meal.date, meal: meal.code, time: partsAt(nowMs()).hm };
+        takenLocal.push(rec); save(LS.taken, takenLocal);
+        queue.push(rec); save(LS.queue, queue);
+        r = { color: 'green', name: emp.name, dept: emp.dept, meal_zh: meal.zh, meal_vi: meal.vi, time: rec.time };
+        flushQueue();
+      }
+    }
   }
+  showResult(r);
+  renderStatus();
   lastTime = Date.now();  // 從結果出來後重新計算 3 秒
 }
 
@@ -263,7 +402,6 @@ async function startBarcodeDetector() {
   const video = $('video');
   video.srcObject = stream;
   await video.play();
-
   const loop = async () => {
     if (!busy && video.readyState >= 2) {
       try {
@@ -271,7 +409,7 @@ async function startBarcodeDetector() {
         if (codes.length) onCode(codes[0].rawValue);
       } catch (e) { /* 單次偵測失敗忽略 */ }
     }
-    setTimeout(loop, 200);
+    setTimeout(loop, 150);
   };
   loop();
 }
@@ -296,10 +434,7 @@ async function startHtml5Qrcode() {
 async function startCamera() {
   let useNative = false;
   if ('BarcodeDetector' in window) {
-    try {
-      const fmts = await BarcodeDetector.getSupportedFormats();
-      useNative = fmts.includes('qr_code');
-    } catch (e) {}
+    try { useNative = (await BarcodeDetector.getSupportedFormats()).includes('qr_code'); } catch (e) {}
   }
   if (useNative) await startBarcodeDetector();
   else await startHtml5Qrcode();
@@ -309,26 +444,25 @@ async function startCamera() {
 async function requestWakeLock() {
   try {
     if (!('wakeLock' in navigator)) throw new Error('not supported');
-    wakeLock = await navigator.wakeLock.request('screen');
+    await navigator.wakeLock.request('screen');
     $('wakeWarn').style.display = 'none';
   } catch (e) {
     $('wakeWarn').style.display = 'block';
   }
 }
 document.addEventListener('visibilitychange', () => {
-  if (document.visibilityState === 'visible') { requestWakeLock(); ping(); }
+  if (document.visibilityState === 'visible') { requestWakeLock(); sync(); }
 });
 
-// ---------- 手動補登 ----------
+// ---------- 手動補登（直接送伺服器，需要管理密碼與網路） ----------
 function openManual() {
-  if (!stats) { loadStats(); }
   const sel = $('mMeal');
-  sel.innerHTML = (stats ? stats.meals : []).map(m =>
-    `<option value="${esc(m.code)}">${esc(m.zh)} / ${esc(m.vi)}</option>`).join('');
-  if (stats && stats.current) sel.value = stats.current.code;
-  $('mDate').value = stats ? stats.date : '';
+  sel.innerHTML = (data ? data.meals : []).map(m => `<option value="${esc(m.code)}">${esc(m.zh)} / ${esc(m.vi)}</option>`).join('');
+  const cur = currentMeal();
+  if (cur) sel.value = cur.code;
+  $('mDate').value = cur ? cur.date : partsAt(nowMs()).date;
   $('mPw').value = ''; $('mEmp').value = ''; $('mReason').value = ''; $('mMsg').textContent = '';
-  $('mOp').value = localStorage.getItem('operator') || '';   // 只記操作人，不記密碼
+  $('mOp').value = localStorage.getItem(LS.op) || '';   // 只記操作人，不記密碼
   busy = true;   // 補登時暫停掃描
   $('manual').style.display = 'block';
 }
@@ -355,34 +489,55 @@ $('mSubmit').onclick = async () => {
     $('mMsg').textContent = '請填寫所有欄位 / Vui lòng điền đủ thông tin';
     return;
   }
-  localStorage.setItem('operator', body.operator);
+  localStorage.setItem(LS.op, body.operator);
   $('mSubmit').disabled = true;
   $('mMsg').textContent = '送出中… / Đang gửi…';
   try {
     const r = await api(body);
     if (!r || !r.ok) throw new Error(r && r.error || 'server error');
     if (r.color === 'green') {
+      takenLocal.push({ id: body.emp_id, date: body.date, meal: body.meal, time: r.time });
+      save(LS.taken, takenLocal);
       $('manual').style.display = 'none';
       $('mPw').value = '';
-      showResult(r);        // 顯示綠燈後自動回到掃描（會解除 busy）
-      loadStats();
+      showResult(r);
+      renderStatus();
     } else {
       $('mMsg').textContent = r.reason_zh + ' / ' + r.reason_vi;
     }
   } catch (e) {
-    $('mMsg').textContent = '連線失敗，請稍後再試 / Lỗi kết nối, thử lại sau';
+    $('mMsg').textContent = '連線失敗，補登需要網路 / Lỗi kết nối, ghi bổ sung cần mạng';
   } finally {
     $('mSubmit').disabled = false;
   }
 };
 
 // ---------- 開始 ----------
+if (!deviceKey) $('keyBox').style.display = 'block';
+
 $('startBtn').onclick = async () => {
   $('introErr').textContent = '';
   // 提示音需要使用者點擊後才能啟用
-  try { audioCtx = new (window.AudioContext || window.webkitAudioContext)(); } catch (e) {}
+  try { audioCtx = audioCtx || new (window.AudioContext || window.webkitAudioContext)(); } catch (e) {}
+
+  if (!deviceKey) {
+    const k = $('keyInput').value.trim();
+    if (!k) { $('introErr').textContent = '請輸入裝置密碼 / Nhập mật khẩu thiết bị'; return; }
+    deviceKey = k;
+    $('introErr').textContent = '下載名單中… / Đang tải danh sách…';
+    const ok = await sync();
+    if (!ok) {
+      deviceKey = '';
+      $('introErr').textContent = authError ? '裝置密碼錯誤 / Sai mật khẩu thiết bị' : '無法連線，請確認網路 / Không kết nối được';
+      authError = false;
+      renderStatus();
+      return;
+    }
+    localStorage.setItem(LS.key, deviceKey);
+    $('keyBox').style.display = 'none';
+  }
   try {
-    await startCamera();
+    if (!cameraStarted) { await startCamera(); cameraStarted = true; }
     $('intro').style.display = 'none';
     requestWakeLock();
   } catch (e) {
@@ -390,11 +545,23 @@ $('startBtn').onclick = async () => {
   }
 };
 
+// 裝置密碼錯誤（例如 HR 改了密碼）：清掉舊密碼，重新整理後會再問
+function resetKeyIfAuthError() {
+  if (authError && deviceKey) {
+    localStorage.removeItem(LS.key);
+    deviceKey = '';
+    $('keyBox').style.display = 'block';
+    $('intro').style.display = 'flex';   // 回到開始畫面，請重新輸入裝置密碼
+  }
+}
+
+indexData();
 renderStatus();
-ping();
-loadStats();
+if (deviceKey) sync().then(() => { resetKeyIfAuthError(); flushQueue(); });   // 開啟當下就下載名單
 setInterval(ping, PING_SEC * 1000);
-setInterval(loadStats, STATS_SEC * 1000);
+setInterval(() => sync().then(resetKeyIfAuthError), SYNC_MIN * 60 * 1000);
+setInterval(flushQueue, FLUSH_SEC * 1000);
+setInterval(renderStatus, 30 * 1000);     // 餐別切換時更新狀態列
 </script>
 </body>
 </html>

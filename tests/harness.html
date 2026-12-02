@@ -1,0 +1,86 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>前端流程自動測試</title>
+<pre id="out">running</pre>
+<iframe id="f" style="width:400px;height:700px"></iframe>
+<script>
+// 在 iframe 開手機頁，直接呼叫 onCode 模擬刷卡，檢查畫面與上傳結果
+const results = [];
+const check = (name, ok, extra) => results.push((ok ? 'PASS ' : 'FAIL ') + name + (ok ? '' : ' ' + JSON.stringify(extra)));
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+const until = async (fn, ms = 8000) => { const t = Date.now(); while (Date.now() - t < ms) { if (fn()) return true; await sleep(100); } return false; };
+const logRows = () => fetch('/log').then(r => r.json());
+
+async function openPage() {
+  const f = document.getElementById('f');
+  f.src = '/?t=' + Date.now();
+  await new Promise(r => f.onload = r);
+  return f.contentWindow;
+}
+async function scan(w, code) {
+  w.eval("busy = false; lastCode = ''");
+  await w.onCode(code);
+  const el = w.document.getElementById('result');
+  return { cls: el.className, text: el.innerText.replace(/\s+/g, ' ') };
+}
+
+(async () => {
+  try {
+    localStorage.clear();
+    localStorage.setItem('meal_device_key', 'device456');
+    let w = await openPage();
+    check('開啟時自動下載名單', await until(() => w.eval("data") && w.eval("data").employees.length === 3), w.eval("data"));
+    check('名單不含明碼代碼', !JSON.stringify(w.eval("data")).includes('AAAAA22222'));
+
+    let r = await scan(w, 'aaaaa22222');
+    check('有效卡 → 綠燈顯示姓名', r.cls === 'green' && r.text.includes('Nguyễn Văn A'), r);
+    check('背景上傳成功', await until(() => w.eval("queue.length") === 0));
+    let log = await logRows();
+    check('Sheet 寫入 1 筆 card', log.length === 1 && log[0][2] === 'E0001' && log[0][5] === 'card', log);
+
+    r = await scan(w, 'AAAAA22222');
+    check('同卡再刷 → 已領過', r.cls === 'red' && r.text.includes('已於') && r.text.includes('領過'), r);
+    r = await scan(w, 'ZZZZZZZZZZ');
+    check('無效卡片', r.cls === 'red' && r.text.includes('無效卡片'), r);
+    r = await scan(w, 'BBBBB33333');
+    check('無資格', r.cls === 'red' && r.text.includes('無資格'), r);
+    r = await scan(w, 'OLDCODE222');
+    check('補發後舊卡 → 已停用', r.cls === 'red' && r.text.includes('已停用卡片'), r);
+    check('狀態列已領 1', /已領 Đã nhận 1/.test(w.document.getElementById('status').innerText), w.document.getElementById('status').innerText);
+
+    // 斷網
+    await fetch('/toggle');
+    r = await scan(w, 'CCCCC44444');
+    check('斷網仍可刷 → 綠燈', r.cls === 'green' && r.text.includes('Lê Văn C'), r);
+    await until(() => !w.eval("online"));
+    check('斷網 → 橘色提示、待上傳 1', w.document.getElementById('status').className === 'warn' && w.eval("queue.length") === 1, w.document.getElementById('status').innerText);
+    r = await scan(w, 'CCCCC44444');
+    check('斷網時同卡再刷 → 已領過', r.cls === 'red' && r.text.includes('領過'), r);
+
+    // 重開頁面（仍斷網）：用手機上暫存的名單與紀錄
+    w = await openPage();
+    await sleep(500);
+    check('斷網重開 → 仍有名單', !!w.eval("data") && w.eval("queue.length") === 1);
+    r = await scan(w, 'CCCCC44444');
+    check('斷網重開後同卡 → 已領過', r.cls === 'red' && r.text.includes('領過'), r);
+
+    // 恢復連線
+    await fetch('/toggle');
+    w.flushQueue();
+    check('恢復後補傳完畢', await until(() => w.eval("queue.length") === 0));
+    log = await logRows();
+    check('Sheet 共 2 筆，不重複', log.length === 2 && log[1][2] === 'E0003', log);
+
+    // 錯誤的裝置密碼
+    localStorage.setItem('meal_device_key', 'wrong');
+    localStorage.removeItem('meal_data');
+    w = await openPage();
+    await until(() => w.eval("authError"));
+    check('裝置密碼錯 → 紅色提示且不給名單', w.eval("authError") && !w.eval("data") && /裝置密碼錯誤/.test(w.document.getElementById('status').innerText));
+  } catch (e) {
+    results.push('ERROR ' + e.message);
+  }
+  const fails = results.filter(x => !x.startsWith('PASS')).length;
+  document.getElementById('out').textContent = results.join('\n') + `\nDONE ${results.length - fails} pass, ${fails} fail`;
+})();
+</script>

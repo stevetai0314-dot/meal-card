@@ -1,24 +1,30 @@
-// 本機模擬：提供 index.html（API 指向本機）與假 API，用來檢查畫面
-// 執行：node tests/mock_server.js  然後開 http://localhost:8765/
+// 本機模擬伺服器：載入真正的 Code.gs（用假的 Sheet），提供 index.html 與 API
+// 執行：node tests/mock_server.js  →  手機頁 http://localhost:8765/   自動測試 http://localhost:8765/harness.html
 const http = require('http'), fs = require('fs'), path = require('path');
-let offline = false; const taken = {};
+const { loadBackend } = require('./gas_mock');
+
+const b = loadBackend();
+// 一天切三段（與正式預設相同），任何時間都能測
+b.ss.sheets['餐別設定'].data.splice(1, 3,
+  ['lunch', '午餐', 'Bữa trưa', '06:00', '15:59'],
+  ['dinner', '晚餐', 'Bữa tối', '16:00', '21:59'],
+  ['night', '夜班餐', 'Bữa đêm', '22:00', '05:59']);
+b.ss.sheets['補發紀錄'].data.push(['2026-12-01 10:00', 'E0003', 'Lê Văn C', 'OLDCODE222', 'CCCCC44444', '遺失', 'hr']);
+
+let offline = false;
 http.createServer((req, res) => {
-  if (req.method === 'GET' && req.url === '/toggle') { offline = !offline; res.end('offline=' + offline); return; }
   if (req.method === 'GET') {
-    const html = fs.readFileSync(path.join(__dirname, '..', 'index.html'), 'utf8')
-      .replace(/const API_URL = "[^"]*";/, 'const API_URL = "http://localhost:8765/api";');
+    if (req.url === '/toggle') { offline = !offline; res.end(String(offline)); return; }
+    if (req.url === '/log') { res.setHeader('Content-Type', 'application/json'); res.end(JSON.stringify(b.ss.sheets['領取紀錄'].data.slice(1))); return; }
+    const file = req.url.startsWith('/harness') ? 'harness.html' : '../index.html';
+    let html = fs.readFileSync(path.join(__dirname, file), 'utf8');
+    html = html.replace(/const API_URL = "[^"]*";/, 'const API_URL = "http://localhost:8765/api";');
     res.setHeader('Content-Type', 'text/html; charset=utf-8'); res.end(html); return;
   }
-  let b = ''; req.on('data', d => b += d); req.on('end', () => {
+  let body = ''; req.on('data', d => body += d); req.on('end', () => {
     if (offline) { req.socket.destroy(); return; }
-    const q = JSON.parse(b); let r;
-    if (q.action === 'ping') r = { ok: true, display_sec: 2, dedupe_sec: 3 };
-    else if (q.code === 'AAAAA22222') {
-      r = taken.A ? { ok: true, color: 'red', name: 'Nguyễn Thị Hồng Nhung', dept: 'Dệt', reason_zh: '已於 ' + taken.A + ' 領過', reason_vi: 'Đã nhận lúc ' + taken.A, time: '12:06' }
-                  : { ok: true, color: 'green', name: 'Nguyễn Thị Hồng Nhung', dept: 'Dệt / 織帶', meal_zh: '午餐', meal_vi: 'Bữa trưa', time: '12:05' };
-      taken.A = '12:05';
-    } else r = { ok: true, color: 'red', reason_zh: '無效卡片', reason_vi: 'Thẻ không hợp lệ', time: '12:05' };
+    const out = b.ctx.doPost({ postData: { contents: body } }).body;
     res.setHeader('Access-Control-Allow-Origin', '*'); res.setHeader('Content-Type', 'application/json');
-    res.end(JSON.stringify(r));
+    res.end(out);
   });
 }).listen(8765, () => console.log('http://localhost:8765/'));

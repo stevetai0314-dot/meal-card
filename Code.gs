@@ -35,6 +35,8 @@ function doPost(e) {
     if (action === 'scan') res = handleScan_(body);
     else if (action === 'manual') res = handleManual_(body);
     else if (action === 'stats') res = handleStats_();
+    else if (action === 'sync') res = handleSync_(body);
+    else if (action === 'record') res = handleRecord_(body);
     else if (action === 'ping') res = handlePing_();
     else res = { ok: false, error: 'unknown action' };
   } catch (err) {
@@ -42,6 +44,108 @@ function doPost(e) {
   }
   return ContentService.createTextOutput(JSON.stringify(res))
     .setMimeType(ContentService.MimeType.JSON);
+}
+
+// =====================================================================
+// 手機本機比對模式
+//   sync：手機開啟時下載核可名單（只給 QR 代碼的 SHA-256，不給代碼本身）
+//   record：手機在本機判定綠燈後，背景上傳紀錄（可一次多筆，斷網後補傳）
+// 兩者都需要「裝置密碼」（指令碼屬性 DEVICE_KEY），手機第一次設定時輸入一次
+// =====================================================================
+function checkDeviceKey_(body) {
+  var k = PropertiesService.getScriptProperties().getProperty('DEVICE_KEY');
+  if (!k) return '尚未設定裝置密碼 DEVICE_KEY';
+  if (String(body.key || '') !== k) { Utilities.sleep(1500); return '裝置密碼錯誤'; }
+  return '';
+}
+
+function sha256Hex_(s) {
+  var bytes = Utilities.computeDigest(Utilities.DigestAlgorithm.SHA_256, s, Utilities.Charset.UTF_8);
+  return bytes.map(function (b) { var h = ((b + 256) % 256).toString(16); return h.length === 1 ? '0' + h : h; }).join('');
+}
+
+function minToHHmm_(m) {
+  var h = Math.floor(m / 60), mm = m % 60;
+  return (h < 10 ? '0' : '') + h + ':' + (mm < 10 ? '0' : '') + mm;
+}
+
+function handleSync_(body) {
+  var err = checkDeviceKey_(body);
+  if (err) return { ok: false, auth: false, error: err };
+  var cfg = getConfig_();
+  var tz = cfg['時區'] || 'Asia/Ho_Chi_Minh';
+  var now = nowDate_();
+
+  var emp = getSheet_(SHEET_EMP).getDataRange().getDisplayValues();
+  var employees = [];
+  for (var i = 1; i < emp.length; i++) {
+    var code = String(emp[i][3]).trim().toUpperCase();
+    if (!emp[i][0] || !code) continue;
+    employees.push({
+      h: sha256Hex_(code), id: String(emp[i][0]).trim(), name: String(emp[i][1]).trim(),
+      dept: String(emp[i][2]).trim(), ok: String(emp[i][4]).trim().toUpperCase() === 'Y'
+    });
+  }
+  var retired = [];
+  var rs = SpreadsheetApp.getActiveSpreadsheet().getSheetByName(SHEET_REISSUE);
+  if (rs && rs.getLastRow() >= 2) {
+    rs.getRange(2, 4, rs.getLastRow() - 1, 1).getDisplayValues().forEach(function (r) {
+      if (r[0]) retired.push(sha256Hex_(String(r[0]).trim().toUpperCase()));
+    });
+  }
+
+  // 今天與昨天的領取紀錄（跨日夜班餐需要昨天）
+  var today = Utilities.formatDate(now, tz, 'yyyy-MM-dd');
+  var yesterday = Utilities.formatDate(new Date(now.getTime() - 86400000), tz, 'yyyy-MM-dd');
+  var taken = [];
+  var sh = getSheet_(SHEET_LOG), last = sh.getLastRow();
+  if (last >= 2) {
+    var startRow = Math.max(2, last - LOG_TAIL_ROWS + 1);
+    sh.getRange(startRow, 1, last - startRow + 1, 5).getDisplayValues().forEach(function (v) {
+      if (v[0] === today || v[0] === yesterday) taken.push({ date: v[0], meal: v[1], id: String(v[2]).trim(), time: v[4] });
+    });
+  }
+
+  return {
+    ok: true,
+    server_time: now.getTime(),
+    tz: tz,
+    display_sec: Number(cfg['結果畫面停留秒數']) || 2,
+    dedupe_sec: Number(cfg['重複掃描忽略秒數']) || 3,
+    meals: readMeals_().map(function (m) { return { code: m.code, zh: m.zh, vi: m.vi, start: minToHHmm_(m.start), end: minToHHmm_(m.end) }; }),
+    employees: employees,
+    retired: retired,
+    taken: taken
+  };
+}
+
+// items: [{id, date, meal, time}]；回傳每筆結果 written / dup / error
+function handleRecord_(body) {
+  var err = checkDeviceKey_(body);
+  if (err) return { ok: false, auth: false, error: err };
+  var items = body.items || [];
+  var meals = {};
+  readMeals_().forEach(function (m) { meals[m.code] = true; });
+  var results = [];
+  var lock = LockService.getScriptLock();
+  lock.waitLock(10000);
+  try {
+    var log = getSheet_(SHEET_LOG);
+    items.forEach(function (it) {
+      var id = String(it.id || '').trim(), date = String(it.date || ''), meal = String(it.meal || ''), time = String(it.time || '');
+      var emp = findEmployeeById_(id);
+      if (!emp || !meals[meal] || !/^\d{4}-\d{2}-\d{2}$/.test(date) || !/^\d{2}:\d{2}$/.test(time)) {
+        results.push('error'); return;
+      }
+      if (findTaken_(date, meal, id)) { results.push('dup'); return; }
+      log.appendRow([date, meal, id, emp.name, time, 'card', '', '']);
+      results.push('written');
+    });
+    SpreadsheetApp.flush();
+  } finally {
+    lock.releaseLock();
+  }
+  return { ok: true, results: results };
 }
 
 // ping：回傳連線正常，順便帶前端需要的設定秒數
