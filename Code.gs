@@ -337,6 +337,8 @@ function onOpen() {
     .addItem('補發 QR（選取的員工列）', 'menuReissue')
     .addItem('為新進員工產生代碼（QR代碼空白的列）', 'menuFillNewCodes')
     .addSeparator()
+    .addItem('月底對帳報表（輸入月份）', 'menuMonthReport')
+    .addSeparator()
     .addItem('初始化分頁（第一次使用）', 'setupSheets')
     .addToUi();
 }
@@ -584,4 +586,139 @@ function setupTodaySheet_(ss, made) {
     .whenFormulaSatisfied('=D4<>""').setBackground('#c8e6c9')
     .setRanges([sh.getRange('D4:F')]).build()]);
   made.push(name);
+}
+
+// =====================================================================
+// 第三階段：月底對帳報表
+// 選單輸入月份（yyyy-MM）→ 產生分頁「對帳 yyyy-MM」（數值快照，不是公式）
+//   一、每日份數（各餐別、合計、其中手動/紙本補登）＋每日領取率
+//   二、部門統計（各餐別份數、合計、平均每人份數）
+//   三、明細（該月全部領取紀錄）
+// 領取率 = 已領份數 ÷ 目前「有資格=Y」人數（系統不保留歷史資格，以產生報表當下為準）
+// =====================================================================
+function menuMonthReport() {
+  var ui = SpreadsheetApp.getUi();
+  var tz = getConfig_()['時區'] || 'Asia/Ho_Chi_Minh';
+  // 預設上個月
+  var d = nowDate_();
+  var prev = new Date(d.getTime() - (Number(Utilities.formatDate(d, tz, 'd')) + 1) * 86400000);
+  var def = Utilities.formatDate(prev, tz, 'yyyy-MM');
+  var ans = ui.prompt('月底對帳報表', '請輸入月份（格式 yyyy-MM，留白＝' + def + '）：', ui.ButtonSet.OK_CANCEL);
+  if (ans.getSelectedButton() !== ui.Button.OK) return;
+  var month = ans.getResponseText().trim() || def;
+  if (!/^\d{4}-\d{2}$/.test(month)) { ui.alert('月份格式錯誤，請輸入例如 2026-12'); return; }
+
+  var ss = SpreadsheetApp.getActiveSpreadsheet();
+  var name = '對帳 ' + month;
+  var old = ss.getSheetByName(name);
+  if (old) {
+    if (ui.alert('「' + name + '」已存在，要重新產生（覆蓋）嗎？', ui.ButtonSet.OK_CANCEL) !== ui.Button.OK) return;
+    ss.deleteSheet(old);
+  }
+
+  var report = buildMonthReport_(month,
+    getSheet_(SHEET_LOG).getDataRange().getDisplayValues(),
+    getSheet_(SHEET_EMP).getDataRange().getDisplayValues(),
+    readMeals_());
+
+  var sh = ss.insertSheet(name);
+  var row = 1;
+  report.blocks.forEach(function (b) {
+    sh.getRange(row, 1).setValue(b.title).setFontWeight('bold').setFontSize(12);
+    row++;
+    var w = b.rows[0].length;
+    // 日期欄（明細則整塊）設成文字，避免被轉成日期；份數保持數字，下載 Excel 可加總
+    sh.getRange(row, 1, b.rows.length, b.allText ? w : 1).setNumberFormat('@');
+    sh.getRange(row, 1, b.rows.length, w).setValues(b.rows);
+    sh.getRange(row, 1, 1, w).setFontWeight('bold').setBackground('#e8eaf6');
+    if (b.totalRow) sh.getRange(row + b.rows.length - 1, 1, 1, w).setFontWeight('bold');
+    row += b.rows.length + 1;
+  });
+  sh.setFrozenRows(0);
+  sh.autoResizeColumns(1, 12);
+  ss.setActiveSheet(sh);
+  ui.alert('已產生「' + name + '」：共 ' + report.total + ' 份。\n' +
+    '要給廠商：檔案 > 下載 > PDF 或 Microsoft Excel（選「目前的工作表」）。');
+}
+
+// 純計算（方便測試）：回傳 {total, blocks:[{title, rows, totalRow}]}
+function buildMonthReport_(month, logVals, empVals, meals) {
+  var y = Number(month.slice(0, 4)), m = Number(month.slice(5, 7));
+  var days = new Date(Date.UTC(y, m, 0)).getUTCDate();
+  var mealCodes = meals.map(function (x) { return x.code; });
+
+  // 員工：編號 → 部門；有資格人數（全廠、各部門）
+  var deptOf = {}, eligible = 0, eligDept = {};
+  for (var i = 1; i < empVals.length; i++) {
+    var id = String(empVals[i][0]).trim();
+    if (!id) continue;
+    var dept = String(empVals[i][2]).trim() || '（未填部門）';
+    deptOf[id] = dept;
+    if (String(empVals[i][4]).trim().toUpperCase() === 'Y') {
+      eligible++;
+      eligDept[dept] = (eligDept[dept] || 0) + 1;
+    }
+  }
+
+  // 每日統計
+  var daily = {};
+  for (var dd = 1; dd <= days; dd++) {
+    var key = month + '-' + (dd < 10 ? '0' : '') + dd;
+    daily[key] = { manual: 0, paper: 0 };
+    mealCodes.forEach(function (c) { daily[key][c] = 0; });
+  }
+  var deptStat = {}, detail = [], total = 0;
+  for (var r = 1; r < logVals.length; r++) {
+    var v = logVals[r];
+    var date = String(v[0]).trim();
+    if (!daily[date]) continue;                 // 不是這個月
+    var meal = String(v[1]).trim(), src = String(v[5]).trim();
+    if (daily[date][meal] === undefined) daily[date][meal] = 0;
+    daily[date][meal]++;
+    if (src === 'manual' || src === 'paper') daily[date][src]++;
+    var dp = deptOf[String(v[2]).trim()] || '（查無員工）';
+    if (!deptStat[dp]) deptStat[dp] = {};
+    deptStat[dp][meal] = (deptStat[dp][meal] || 0) + 1;
+    total++;
+    detail.push([date, meal, v[2], v[3], deptOf[String(v[2]).trim()] || '', v[4], src, v[6], v[7]]);
+  }
+  detail.sort(function (a, b) { return (a[0] + a[1] + a[5]).localeCompare(b[0] + b[1] + b[5]); });
+
+  function pct(n, base) { return base ? (Math.round(n / base * 1000) / 10) + '%' : ''; }
+  var mealNames = meals.map(function (x) { return x.zh; });
+
+  // 一、每日份數＋領取率
+  var head1 = ['日期'].concat(mealNames, ['合計', '其中手動', '其中紙本'], mealNames.map(function (n) { return n + '領取率'; }));
+  var rows1 = [head1], sum = { manual: 0, paper: 0, all: 0 };
+  mealCodes.forEach(function (c) { sum[c] = 0; });
+  Object.keys(daily).sort().forEach(function (k) {
+    var o = daily[k], all = 0;
+    var counts = mealCodes.map(function (c) { all += o[c]; sum[c] += o[c]; return o[c]; });
+    sum.manual += o.manual; sum.paper += o.paper; sum.all += all;
+    rows1.push([k].concat(counts, [all, o.manual, o.paper], mealCodes.map(function (c) { return pct(o[c], eligible); })));
+  });
+  rows1.push(['合計'].concat(mealCodes.map(function (c) { return sum[c]; }), [sum.all, sum.manual, sum.paper],
+    mealCodes.map(function (c) { return pct(sum[c], eligible * days); })));
+
+  // 二、部門統計
+  var rows2 = [['部門', '有資格人數'].concat(mealNames, ['合計', '平均每人份數'])];
+  var depts = Object.keys(eligDept).concat(Object.keys(deptStat)).filter(function (x, i, a) { return a.indexOf(x) === i; }).sort();
+  depts.forEach(function (dp) {
+    var st = deptStat[dp] || {}, all = 0;
+    var counts = mealCodes.map(function (c) { all += st[c] || 0; return st[c] || 0; });
+    var n = eligDept[dp] || 0;
+    rows2.push([dp, n].concat(counts, [all, n ? Math.round(all / n * 10) / 10 : '']));
+  });
+
+  // 三、明細
+  var rows3 = [['日期', '餐別', '員工編號', '姓名', '部門', '時間', '來源', '操作人', '備註']].concat(detail);
+
+  return {
+    total: total,
+    blocks: [
+      { title: '一、每日份數與領取率（' + month + '，有資格人數 ' + eligible + '）', rows: rows1, totalRow: true },
+      { title: '二、部門統計', rows: rows2 },
+      { title: '三、明細（共 ' + detail.length + ' 筆）', rows: rows3, allText: true }
+    ]
+  };
 }

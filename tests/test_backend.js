@@ -308,5 +308,37 @@ console.log('24 小時連續時段（預設值）');
   check('06:00 → 午餐，日期 12-03', s2.current.code === 'lunch' && s2.date === '2026-12-03', s2);
 }
 
+console.log('月底對帳報表');
+{
+  const b = loadBackend();
+  const log = b.ss.sheets['領取紀錄'].data;
+  log.push(['2026-11-01', 'lunch', 'E0001', 'Nguyễn Văn A', '12:00', 'card', '', '']);
+  log.push(['2026-11-01', 'lunch', 'E0003', 'Lê Văn C', '12:01', 'card', '', '']);
+  log.push(['2026-11-01', 'dinner', 'E0001', 'Nguyễn Văn A', '18:00', 'manual', '阿明', '忘記帶卡']);
+  log.push(['2026-11-30', 'night', 'E0003', 'Lê Văn C', '07:00', 'paper', '阿明', '斷網']);
+  log.push(['2026-10-31', 'lunch', 'E0001', 'x', '12:00', 'card', '', '']);   // 上個月，不算
+  log.push(['2026-12-01', 'lunch', 'E0001', 'x', '12:00', 'card', '', '']);   // 下個月，不算
+  log.push(['2026-11-05', 'lunch', 'E7777', '離職者', '12:00', 'card', '', '']); // 名單已刪除的人
+  const rep = b.ctx.buildMonthReport_('2026-11', log, b.ss.sheets['員工名單'].data, b.ctx.readMeals_());
+  const [d, dept, det] = rep.blocks;
+  check('總份數只算 11 月（5 份）', rep.total === 5, rep.total);
+  check('每日表有 30 天＋標題＋合計', d.rows.length === 32, d.rows.length);
+  const r1 = d.rows.find(r => r[0] === '2026-11-01');
+  // 欄位：日期, 午, 晚, 夜, 合計, 手動, 紙本, 午率, 晚率, 夜率（有資格 2 人：E0001、E0003）
+  check('11-01：午 2、晚 1、合計 3、手動 1', r1.slice(1, 7).join(',') === '2,1,0,3,1,0', r1);
+  check('11-01 午餐領取率 100%、晚餐 50%', r1[7] === '100%' && r1[8] === '50%', r1);
+  const tot = d.rows[d.rows.length - 1];
+  check('合計列：午 3、晚 1、夜 1、合計 5、手動 1、紙本 1', tot.slice(1, 7).join(',') === '3,1,1,5,1,1', tot);
+  check('沒有紀錄的日子是 0', d.rows.find(r => r[0] === '2026-11-15').slice(1, 5).join(',') === '0,0,0,0');
+  const dk = dept.rows.find(r => r[0] === 'Kho'), dd = dept.rows.find(r => r[0] === 'Dệt');
+  check('部門 Dệt：1 人、午 1 晚 1、合計 2、平均 2', dd && dd.slice(1).join(',') === '1,1,1,0,2,2', dd);
+  check('部門 Kho：午 1 夜 1、合計 2', dk && dk.slice(2, 6).join(',') === '1,0,1,2', dk);
+  check('名單查不到的人歸「（查無員工）」', dept.rows.some(r => r[0] === '（查無員工）' && r[5] === 1), dept.rows);
+  check('沒有資格者也沒領的部門（Nhuộm）不列出', !dept.rows.some(r => r[0] === 'Nhuộm'), dept.rows);
+  check('明細 5 筆，依日期排序', det.rows.length === 6 && det.rows[1][0] === '2026-11-01' && det.rows[5][0] === '2026-11-30', det.rows);
+  const feb = b.ctx.buildMonthReport_('2028-02', log, b.ss.sheets['員工名單'].data, b.ctx.readMeals_());
+  check('閏年 2 月 29 天', feb.blocks[0].rows.length === 31);
+}
+
 console.log(`\n結果：${pass} 通過，${fail} 失敗`);
 process.exit(fail ? 1 : 0);
