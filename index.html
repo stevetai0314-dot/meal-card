@@ -562,6 +562,9 @@ setInterval(ping, PING_SEC * 1000);
 setInterval(() => sync().then(resetKeyIfAuthError), SYNC_MIN * 60 * 1000);
 setInterval(flushQueue, FLUSH_SEC * 1000);
 setInterval(renderStatus, 30 * 1000);     // 餐別切換時更新狀態列
+
+// 離線開啟：註冊 sw.js，之後沒網路也能打開這個網頁
+if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => {});
 </script>
 </body>
 </html>

@@ -6,6 +6,7 @@
 |---|---|
 | `Code.gs` | 後端（Apps Script）：scan、manual、stats、ping、Sheet 選單（補發 QR、新進員工代碼、月底對帳報表、初始化分頁） |
 | `index.html` | 掃描手機用的網頁，放在 GitHub Pages |
+| `sw.js` | 讓網頁沒網路也能打開（第一次有網路開過後就會存一份） |
 | `generate_codes.py` | 選用，有 Python 的人才用得到：離線產生代碼 CSV 和標籤 PDF。日常作業都在 Sheet 選單完成，不需要它 |
 | `tests/test_backend.js` | 後端邏輯模擬測試（`node tests/test_backend.js`） |
 

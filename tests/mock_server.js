@@ -16,6 +16,7 @@ http.createServer((req, res) => {
   if (req.method === 'GET') {
     if (req.url === '/toggle') { offline = !offline; res.end(String(offline)); return; }
     if (req.url === '/log') { res.setHeader('Content-Type', 'application/json'); res.end(JSON.stringify(b.ss.sheets['領取紀錄'].data.slice(1))); return; }
+    if (req.url.startsWith('/sw.js')) { res.setHeader('Content-Type', 'text/javascript'); res.end(fs.readFileSync(path.join(__dirname, '../sw.js'))); return; }
     const file = req.url.startsWith('/harness') ? 'harness.html' : '../index.html';
     let html = fs.readFileSync(path.join(__dirname, file), 'utf8');
     html = html.replace(/const API_URL = "[^"]*";/, 'const API_URL = "http://localhost:8765/api";');
