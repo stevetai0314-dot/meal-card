@@ -40,11 +40,21 @@
   #cam { position: fixed; inset: 0; }
   #video, #reader { width: 100%; height: 100%; object-fit: cover; }
   #reader video { object-fit: cover; }
-  #hint { position: fixed; bottom: 0; left: 0; right: 0; padding: 16px; text-align: center;
-    font-size: 22px; background: rgba(0,0,0,.6); }
-  #frame { position: fixed; left: 50%; top: 50%; width: 64vw; height: 64vw;
+  #hint { position: fixed; bottom: 0; left: 0; right: 0; padding: 12px 8px; text-align: center;
+    font-size: 18px; white-space: nowrap; overflow: hidden; background: rgba(0,0,0,.6); }
+  #frame { position: fixed; left: 50%; top: 36%; width: 64vw; height: 64vw;
     transform: translate(-50%,-50%); border: 4px solid rgba(255,255,255,.8); border-radius: 16px;
     pointer-events: none; }
+
+  /* 最近 10 筆（這一餐） */
+  #recent { position: fixed; left: 0; right: 0; bottom: 46px; z-index: 5; background: rgba(0,0,0,.72);
+    font-size: 15px; line-height: 1.45; padding: 4px 10px; max-height: 40vh; overflow-y: auto; }
+  #recent:empty { display: none; }
+  #recent .ttl { font-size: 13px; opacity: .75; }
+  #recent .row { display: flex; gap: 8px; white-space: nowrap; overflow: hidden; }
+  #recent .row:nth-child(2) { font-size: 18px; font-weight: bold; }
+  #recent .ok { color: #5dff8a; } #recent .ng { color: #ff7b7b; }
+  #recent .nm { flex: 1; overflow: hidden; text-overflow: ellipsis; }
 
   /* 結果畫面（全螢幕） */
   #result { position: fixed; inset: 0; z-index: 20; display: none; flex-direction: column;
@@ -75,6 +85,7 @@
   <video id="video" playsinline muted></video>
   <div id="reader" style="display:none"></div>
   <div id="frame"></div>
+  <div id="recent"></div>
   <div id="hint">請出示 QR Code / Vui lòng đưa mã QR</div>
 </div>
 
@@ -134,7 +145,7 @@ const PING_SEC = 15;         // 連線檢查間隔
 const SYNC_MIN = 10;         // 名單自動更新間隔（分鐘）
 const FLUSH_SEC = 10;        // 待上傳紀錄重送間隔
 
-const LS = { key: 'meal_device_key', data: 'meal_data', queue: 'meal_queue', taken: 'meal_taken_local', op: 'operator' };
+const LS = { key: 'meal_device_key', data: 'meal_data', queue: 'meal_queue', taken: 'meal_taken_local', op: 'operator', recent: 'meal_recent' };
 const load = k => { try { return JSON.parse(localStorage.getItem(k)); } catch (e) { return null; } };
 const save = (k, v) => localStorage.setItem(k, JSON.stringify(v));
 
@@ -142,6 +153,7 @@ let deviceKey = localStorage.getItem(LS.key) || '';
 let data = load(LS.data);              // 同步下來的名單
 let queue = load(LS.queue) || [];      // 待上傳 [{id,date,meal,time}]
 let takenLocal = load(LS.taken) || []; // 這支手機刷過的（含已上傳），重開頁面也不會重複領
+let recent = load(LS.recent) || [];    // 最近刷卡（成功＋失敗），畫面只顯示這一餐的 10 筆
 let empByHash = {}, retiredSet = new Set();
 
 let busy = false;
@@ -355,6 +367,30 @@ function showResult(r) {
   setTimeout(() => { el.className = ''; busy = $('manual').style.display === 'block'; }, DISPLAY_SEC * 1000);
 }
 
+// ---------- 最近 10 筆：確認前一位剛剛有沒有刷成功 ----------
+function mealKey() { const m = currentMeal(); return m ? m.date + '|' + m.code : ''; }
+function addRecent(r, empId) {
+  recent.unshift({ k: mealKey(), t: partsAt(nowMs()).hm, id: empId || '', name: r.name || '',
+    ok: r.color === 'green', msg: r.color === 'green' ? 'OK' : shortReason(r.reason_zh) });
+  recent = recent.slice(0, 30);
+  save(LS.recent, recent);
+  renderRecent();
+}
+function shortReason(zh) {
+  const m = [['領過', '重複 Đã nhận'], ['停用', '停用 Thẻ hủy'], ['無效', '無效 Sai thẻ'], ['無資格', '無資格 Không quyền'],
+    ['時段', '非時段 Ngoài giờ'], ['名單', '無名單 Chưa có DS']].find(x => String(zh).includes(x[0]));
+  return m ? m[1] : zh;
+}
+function renderRecent() {
+  const k = mealKey();
+  const list = recent.filter(x => x.k === k).slice(0, 10);
+  $('recent').innerHTML = list.length
+    ? '<div class="ttl">最近刷卡 / Vừa quét</div>' + list.map(x =>
+        `<div class="row ${x.ok ? 'ok' : 'ng'}"><span>${esc(x.t)}</span><span>${x.ok ? '✔' : '✖'}</span>` +
+        `<span>${esc(x.id)}</span><span class="nm">${esc(x.name)}</span><span>${esc(x.msg)}</span></div>`).join('')
+    : '';
+}
+
 const red = (zh, vi, emp) => ({ color: 'red', reason_zh: zh, reason_vi: vi, name: emp ? emp.name : '', dept: emp ? emp.dept : '' });
 
 // ---------- 掃到代碼：全部在手機上判斷 ----------
@@ -366,12 +402,13 @@ async function onCode(raw) {
   lastCode = code; lastTime = now;
   busy = true;
 
-  let r;
+  let r, empId = '';
   if (!data) {
     r = red('尚未下載名單', 'Chưa có danh sách');
   } else {
     const h = await sha256(code);
     const emp = empByHash[h];
+    if (emp) empId = emp.id;
     const meal = currentMeal();
     if (!emp) r = retiredSet.has(h) ? red('已停用卡片', 'Thẻ đã bị hủy') : red('無效卡片', 'Thẻ không hợp lệ');
     else if (!emp.ok) r = red('無資格', 'Không có quyền', emp);
@@ -389,6 +426,7 @@ async function onCode(raw) {
     }
   }
   showResult(r);
+  addRecent(r, empId);
   renderStatus();
   lastTime = Date.now();  // 從結果出來後重新計算 3 秒
 }
@@ -557,11 +595,12 @@ function resetKeyIfAuthError() {
 
 indexData();
 renderStatus();
+renderRecent();
 if (deviceKey) sync().then(() => { resetKeyIfAuthError(); flushQueue(); });   // 開啟當下就下載名單
 setInterval(ping, PING_SEC * 1000);
 setInterval(() => sync().then(resetKeyIfAuthError), SYNC_MIN * 60 * 1000);
 setInterval(flushQueue, FLUSH_SEC * 1000);
-setInterval(renderStatus, 30 * 1000);     // 餐別切換時更新狀態列
+setInterval(() => { renderStatus(); renderRecent(); }, 30 * 1000);     // 餐別切換時更新狀態列與最近清單
 
 // 離線開啟：註冊 sw.js，之後沒網路也能打開這個網頁
 if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => {});
