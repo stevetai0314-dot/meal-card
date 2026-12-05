@@ -77,8 +77,9 @@ function handleSync_(body) {
   var now = nowDate_();
 
   var emp = getSheet_(SHEET_EMP).getDataRange().getDisplayValues();
-  var employees = [];
+  var employees = [], canon = {};
   for (var i = 1; i < emp.length; i++) {
+    if (emp[i][0]) canon[normId_(emp[i][0])] = String(emp[i][0]).trim();
     var code = String(emp[i][3]).trim().toUpperCase();
     if (!emp[i][0] || !code) continue;
     employees.push({
@@ -102,7 +103,7 @@ function handleSync_(body) {
   if (last >= 2) {
     var startRow = Math.max(2, last - LOG_TAIL_ROWS + 1);
     sh.getRange(startRow, 1, last - startRow + 1, 5).getDisplayValues().forEach(function (v) {
-      if (v[0] === today || v[0] === yesterday) taken.push({ date: v[0], meal: v[1], id: String(v[2]).trim(), time: v[4] });
+      if (v[0] === today || v[0] === yesterday) taken.push({ date: v[0], meal: v[1], id: canon[normId_(v[2])] || String(v[2]).trim(), time: v[4] });
     });
   }
 
@@ -130,15 +131,14 @@ function handleRecord_(body) {
   var lock = LockService.getScriptLock();
   lock.waitLock(10000);
   try {
-    var log = getSheet_(SHEET_LOG);
     items.forEach(function (it) {
       var id = String(it.id || '').trim(), date = String(it.date || ''), meal = String(it.meal || ''), time = String(it.time || '');
       var emp = findEmployeeById_(id);
       if (!emp || !meals[meal] || !/^\d{4}-\d{2}-\d{2}$/.test(date) || !/^\d{2}:\d{2}$/.test(time)) {
         results.push('error'); return;
       }
-      if (findTaken_(date, meal, id)) { results.push('dup'); return; }
-      log.appendRow([date, meal, id, emp.name, time, 'card', '', '']);
+      if (findTaken_(date, meal, emp.id)) { results.push('dup'); return; }
+      appendLog_([date, meal, emp.id, emp.name, time, 'card', '', '']);
       results.push('written');
     });
     SpreadsheetApp.flush();
@@ -196,9 +196,7 @@ function handleScan_(body) {
     if (prev) {
       return red_('已於 ' + prev + ' 領過', 'Đã nhận lúc ' + prev, timeStr, emp, meal);
     }
-    getSheet_(SHEET_LOG).appendRow([
-      meal.date, meal.code, emp.id, emp.name, timeStr, 'card', '', ''
-    ]);
+    appendLog_([meal.date, meal.code, emp.id, emp.name, timeStr, 'card', '', '']);
     SpreadsheetApp.flush();
   } finally {
     lock.releaseLock();
@@ -258,9 +256,7 @@ function handleManual_(body) {
     if (prev) {
       return red_('已於 ' + prev + ' 領過', 'Đã nhận lúc ' + prev, timeStr, emp, meal);
     }
-    getSheet_(SHEET_LOG).appendRow([
-      date, meal.code, emp.id, emp.name, timeStr, source, operator, reason
-    ]);
+    appendLog_([date, meal.code, emp.id, emp.name, timeStr, source, operator, reason]);
     SpreadsheetApp.flush();
   } finally {
     lock.releaseLock();
@@ -316,6 +312,20 @@ function red_(zh, vi, timeStr, emp, meal) {
 // =====================================================================
 // 讀資料
 // =====================================================================
+// 員工編號比對用：去空白、去前導 0。"01083"、"1083"、數字 1083 都算同一人，
+// 不管編號是幾碼、Sheet 有沒有把前面的 0 吃掉都對得上。
+function normId_(s) {
+  return String(s == null ? '' : s).trim().replace(/^0+(?=\d)/, '');
+}
+
+// 寫一筆紀錄：整列先設純文字再寫入，員工編號前面的 0 不會被 Sheet 轉成數字吃掉
+// （appendRow 會把 "01083" 當數字存成 1083）
+function appendLog_(row) { appendText_(SHEET_LOG, row); }
+function appendText_(name, row) {
+  var sh = getSheet_(name);
+  sh.getRange(sh.getLastRow() + 1, 1, 1, row.length).setNumberFormat('@').setValues([row]);
+}
+
 function getSheet_(name) {
   var sh = SpreadsheetApp.getActiveSpreadsheet().getSheetByName(name);
   if (!sh) throw new Error('找不到分頁：' + name);
@@ -352,10 +362,11 @@ function findEmployeeByCode_(code) {
 
 function findEmployeeById_(id) {
   if (!id) return null;
+  var key = normId_(id);
   var vals = getSheet_(SHEET_EMP).getDataRange().getDisplayValues();
   for (var i = 1; i < vals.length; i++) {
-    if (String(vals[i][0]).trim() === id) {
-      return { id: id, name: String(vals[i][1]).trim(), dept: String(vals[i][2]).trim() };
+    if (vals[i][0] !== '' && normId_(vals[i][0]) === key) {
+      return { id: String(vals[i][0]).trim(), name: String(vals[i][1]).trim(), dept: String(vals[i][2]).trim() };
     }
   }
   return null;
@@ -424,9 +435,10 @@ function findTaken_(date, mealCode, empId) {
   var last = sh.getLastRow();
   if (last < 2) return null;
   var startRow = Math.max(2, last - LOG_TAIL_ROWS + 1);
+  var key = normId_(empId);
   var vals = sh.getRange(startRow, 1, last - startRow + 1, 5).getDisplayValues();
   for (var i = vals.length - 1; i >= 0; i--) {
-    if (vals[i][0] === date && vals[i][1] === mealCode && String(vals[i][2]).trim() === empId) {
+    if (vals[i][0] === date && vals[i][1] === mealCode && normId_(vals[i][2]) === key) {
       return vals[i][4];
     }
   }
@@ -445,7 +457,42 @@ function onOpen() {
     .addItem('月底對帳報表（輸入月份）', 'menuMonthReport')
     .addSeparator()
     .addItem('初始化分頁（第一次使用）', 'setupSheets')
+    .addItem('修正領取紀錄的員工編號（補回前面的 0）', 'menuFixLogIds')
     .addToUi();
+}
+
+// 舊紀錄修正：領取紀錄 C 欄改純文字，編號換回員工名單上的寫法（1083 → 01083）
+// 名單上找不到的保持原樣並列出來；可重複執行
+function menuFixLogIds() {
+  var ui = SpreadsheetApp.getUi();
+  var canon = {};
+  getSheet_(SHEET_EMP).getDataRange().getDisplayValues().slice(1).forEach(function (r) {
+    if (r[0]) canon[normId_(r[0])] = String(r[0]).trim();
+  });
+  var sh = getSheet_(SHEET_LOG), last = sh.getLastRow();
+  if (last < 2) { ui.alert('領取紀錄沒有資料。'); return; }
+  var lock = LockService.getScriptLock();
+  lock.waitLock(30000);
+  var changed = 0, missing = [];
+  try {
+    var rng = sh.getRange(2, 3, last - 1, 1);
+    var vals = rng.getDisplayValues();
+    var out = vals.map(function (v) {
+      var raw = String(v[0]).trim();
+      if (!raw) return [raw];
+      var c = canon[normId_(raw)];
+      if (!c) { if (missing.indexOf(raw) < 0) missing.push(raw); return [raw]; }
+      if (c !== v[0]) changed++;
+      return [c];
+    });
+    sh.getRange(1, 3, sh.getMaxRows(), 1).setNumberFormat('@');
+    rng.setValues(out);
+    SpreadsheetApp.flush();
+  } finally {
+    lock.releaseLock();
+  }
+  ui.alert('已修正 ' + changed + ' 筆，C 欄已設為純文字。' +
+    (missing.length ? '\n員工名單找不到的編號（未改）：' + missing.join('、') : ''));
 }
 
 // 產生不重複代碼：避開員工名單現有代碼與所有作廢過的舊代碼
@@ -519,9 +566,9 @@ function menuReissue() {
     newCode = newUniqueCode_(collectUsedCodes_());
     sh.getRange(row, 4).setValue(newCode);
     var tz = getConfig_()['時區'] || 'Asia/Ho_Chi_Minh';
-    getSheet_(SHEET_REISSUE).appendRow([
+    appendText_(SHEET_REISSUE, [
       Utilities.formatDate(nowDate_(), tz, 'yyyy-MM-dd HH:mm'),
-      empId, name, oldCode, newCode, reason, operator
+      String(empId).trim(), name, oldCode, newCode, reason, operator
     ]);
     SpreadsheetApp.flush();
   } finally {
@@ -788,7 +835,7 @@ function buildMonthReport_(month, logVals, empVals, meals) {
     var id = String(empVals[i][0]).trim();
     if (!id) continue;
     var dept = String(empVals[i][2]).trim() || '（未填部門）';
-    deptOf[id] = dept;
+    deptOf[normId_(id)] = dept;
     if (String(empVals[i][4]).trim().toUpperCase() === 'Y') {
       eligible++;
       eligDept[dept] = (eligDept[dept] || 0) + 1;
@@ -811,11 +858,11 @@ function buildMonthReport_(month, logVals, empVals, meals) {
     if (daily[date][meal] === undefined) daily[date][meal] = 0;
     daily[date][meal]++;
     if (src === 'manual' || src === 'paper') daily[date][src]++;
-    var dp = deptOf[String(v[2]).trim()] || '（查無員工）';
+    var dp = deptOf[normId_(v[2])] || '（查無員工）';
     if (!deptStat[dp]) deptStat[dp] = {};
     deptStat[dp][meal] = (deptStat[dp][meal] || 0) + 1;
     total++;
-    detail.push([date, meal, v[2], v[3], deptOf[String(v[2]).trim()] || '', v[4], src, v[6], v[7]]);
+    detail.push([date, meal, v[2], v[3], deptOf[normId_(v[2])] || '', v[4], src, v[6], v[7]]);
   }
   detail.sort(function (a, b) { return (a[0] + a[1] + a[5]).localeCompare(b[0] + b[1] + b[5]); });
 

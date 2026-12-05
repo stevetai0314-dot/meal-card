@@ -23,10 +23,22 @@ function makeSheet(name, rows) {
           }
           return out;
         },
-        setValue: v => { data[r - 1][c - 1] = String(v); }
+        setValue: v => { data[r - 1][c - 1] = String(v); },
+        setNumberFormat(f) { this._fmt = f; return this; },
+        setValues(rows) {
+          // 模擬 Sheets：沒設純文字時，全數字字串會被當數字存（前導 0 消失）
+          rows.forEach((row, i) => row.forEach((v, j) => {
+            let x = String(v);
+            if (this._fmt !== '@' && /^\d+$/.test(x)) x = String(Number(x));
+            (data[r - 1 + i] = data[r - 1 + i] || [])[c - 1 + j] = x;
+          }));
+          return this;
+        }
       };
     },
-    appendRow: row => data.push(row.map(String)),
+    getMaxRows: () => Math.max(1000, data.length),
+    // 模擬 Sheets：appendRow 會把全數字字串當數字（"01083" → 1083）
+    appendRow: row => data.push(row.map(v => /^\d+$/.test(String(v)) ? String(Number(v)) : String(v))),
     getActiveRange: () => sh.getRange(sh._activeRow, 1),
     getActiveRangeList: () => ({ getRanges: () => (sh._ranges || []).map(([r, n]) => ({ getRow: () => r, getNumRows: () => n })) })
   };

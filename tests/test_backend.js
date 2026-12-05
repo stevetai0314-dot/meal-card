@@ -303,5 +303,38 @@ console.log('record（背景上傳）');
   check('有加鎖', b.lockLog.includes('lock10000'));
 }
 
+console.log('員工編號前導 0（不固定幾碼）');
+{
+  const extra = [
+    ['01083', 'Nguyễn Minh Thiện', 'Dệt', 'DDDDD55555', 'Y', ''],
+    ['2401', 'Bốn Số', 'Kho', 'EEEEE66666', 'Y', ''],
+    ['000777', 'Sáu Số', 'Kho', 'FFFFF77777', 'Y', '']
+  ];
+  const b = loadBackend();
+  b.ss.sheets['員工名單'].data.push(...extra);
+  b.setNow('2026-12-02T12:05:00+07:00');
+  let r = b.post({ action: 'scan', code: 'DDDDD55555' });
+  check('01083 刷卡綠燈', r.color === 'green', r);
+  check('寫入的編號保留 0 → 01083', logRows(b)[0][2] === '01083', logRows(b));
+  r = b.post({ action: 'scan', code: 'DDDDD55555' });
+  check('01083 再刷 → 已領過', r.color === 'red' && /已於/.test(r.reason_zh), r);
+  ['EEEEE66666', 'FFFFF77777'].forEach(c => b.post({ action: 'scan', code: c }));
+  check('4 碼、6 碼編號照名單原樣寫入', logRows(b)[1][2] === '2401' && logRows(b)[2][2] === '000777', logRows(b));
+
+  // 舊資料被 Sheet 吃掉 0（1083）也要認得
+  const b2 = loadBackend();
+  b2.ss.sheets['員工名單'].data.push(...extra);
+  b2.setNow('2026-12-02T12:05:00+07:00');
+  b2.ss.sheets['領取紀錄'].data.push(['2026-12-02', 'lunch', '1083', 'Nguyễn Minh Thiện', '11:30', 'card', '', '']);
+  r = b2.post({ action: 'scan', code: 'DDDDD55555' });
+  check('紀錄是 1083、名單是 01083 → 仍判已領', r.color === 'red' && r.reason_zh === '已於 11:30 領過', r);
+  r = b2.post({ action: 'record', key: 'device456', items: [{ id: '01083', date: '2026-12-02', meal: 'lunch', time: '12:00' }] });
+  check('離線上傳也判 dup', r.results[0] === 'dup', r);
+  r = b2.post({ action: 'sync', key: 'device456' });
+  check('下載到手機的已領名單換回 01083', r.taken.some(t => t.id === '01083'), r.taken);
+  r = b2.post({ action: 'manual', password: 'secret123', source: 'manual', operator: 'x', reason: 'y', emp_id: '1083', meal: 'lunch', date: '2026-12-02' });
+  check('補登輸入 1083 也找得到人並判已領', r.color === 'red' && /已於/.test(r.reason_zh), r);
+}
+
 console.log(`\n結果：${pass} 通過，${fail} 失敗`);
 process.exit(fail ? 1 : 0);
