@@ -5,7 +5,7 @@ const QR_LIB = 'https://cdnjs.cloudflare.com/ajax/libs/html5-qrcode/2.3.8/html5-
 
 self.addEventListener('install', e => {
   e.waitUntil(caches.open(CACHE).then(c => Promise.all([
-    c.addAll(['./', './index.html']).catch(() => {}),
+    c.addAll(['./', './index.html', './manifest.json', './icons/icon-192.png', './icons/apple-touch-icon.png']).catch(() => {}),
     c.add(QR_LIB).catch(() => {}),          // 舊手機沒有內建掃碼時要用，先存起來
   ])));
   self.skipWaiting();
