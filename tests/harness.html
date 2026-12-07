@@ -34,6 +34,7 @@ async function scan(w, code) {
 
     let r = await scan(w, 'aaaaa22222');
     check('有效卡 → 綠燈顯示姓名', r.cls === 'green' && r.text.includes('Nguyễn Văn A'), r);
+    check('綠燈 → 框變綠、名牌有工號、相機不停', w.document.getElementById('frame').className === 'ok' && r.text.includes('E0001') && w.eval('busy') === false, r);
     check('背景上傳成功', await until(() => w.eval("queue.length") === 0));
     let log = await logRows();
     check('Sheet 寫入 1 筆 card', log.length === 1 && log[0][2] === 'E0001' && log[0][5] === 'card', log);
@@ -44,10 +45,11 @@ async function scan(w, code) {
     check('無效卡片', r.cls === 'red' && r.text.includes('無效卡片'), r);
     r = await scan(w, 'BBBBB33333');
     check('無資格', r.cls === 'red' && r.text.includes('無資格'), r);
-    // 結果畫面還在時，下一張不同的卡要能馬上刷（不用等結果畫面消失）
-    w.eval("lastCode = ''");
-    await w.onCode('ZZZZZZZZZZ');
-    check('結果畫面未消失也能刷下一張', w.document.getElementById('result').innerText.includes('無效卡片') && w.eval('busy') === false);
+    // 紅色：停住不讀卡，RED_SEC 秒後自動恢復
+    check('紅色 → 暫停讀卡', w.eval('busy') === true);
+    await sleep(w.eval('RED_SEC') * 1000 + 300);
+    check('紅色時間到 → 恢復讀卡、畫面清掉', w.eval('busy') === false && w.document.getElementById('result').className === '');
+    check('最近刷卡只顯示工號格', w.document.querySelectorAll('#recent > div').length >= 1 && w.document.querySelector('#recent .first').className.includes('ng'));
     r = await scan(w, 'OLDCODE222');
     check('補發後舊卡 → 已停用', r.cls === 'red' && r.text.includes('已停用卡片'), r);
     check('狀態列已領 1', /已領 Đã nhận 1/.test(w.document.getElementById('status').innerText), w.document.getElementById('status').innerText);

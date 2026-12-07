@@ -1,5 +1,5 @@
 // 本機模擬伺服器：載入真正的 Code.gs（用假的 Sheet），提供 index.html 與 API
-// 執行：node tests/mock_server.js  →  手機頁 http://localhost:8765/   自動測試 http://localhost:8765/harness.html
+// 執行：node tests/mock_server.js  →  手機頁 http://localhost:8765/   自動測試 http://localhost:8765/harness.html　三種畫面截圖 /shot
 const http = require('http'), fs = require('fs'), path = require('path');
 const { loadBackend } = require('./gas_mock');
 
@@ -17,7 +17,7 @@ http.createServer((req, res) => {
     if (req.url === '/toggle') { offline = !offline; res.end(String(offline)); return; }
     if (req.url === '/log') { res.setHeader('Content-Type', 'application/json'); res.end(JSON.stringify(b.ss.sheets['領取紀錄'].data.slice(1))); return; }
     if (req.url.startsWith('/sw.js')) { res.setHeader('Content-Type', 'text/javascript'); res.end(fs.readFileSync(path.join(__dirname, '../sw.js'))); return; }
-    const file = req.url.startsWith('/harness') ? 'harness.html' : '../index.html';
+    const file = req.url.startsWith('/harness') ? 'harness.html' : req.url.startsWith('/shot') ? 'shot.html' : '../index.html';
     let html = fs.readFileSync(path.join(__dirname, file), 'utf8');
     html = html.replace(/const API_URL = "[^"]*";/, 'const API_URL = "http://localhost:8765/api";');
     res.setHeader('Content-Type', 'text/html; charset=utf-8'); res.end(html); return;

@@ -47,30 +47,39 @@
   #cam { position: fixed; inset: 0; }
   #video, #reader { width: 100%; height: 100%; object-fit: cover; }
   #reader video { object-fit: cover; }
-  #hint { position: fixed; bottom: 0; left: 0; right: 0; padding: 12px 8px; text-align: center;
-    font-size: 18px; white-space: nowrap; overflow: hidden; background: rgba(0,0,0,.6); }
-  #frame { position: fixed; left: 50%; top: 36%; width: 64vw; height: 64vw;
-    transform: translate(-50%,-50%); border: 4px solid rgba(255,255,255,.8); border-radius: 16px;
-    pointer-events: none; }
+  #hint { position: fixed; bottom: 0; left: 0; right: 0; height: 56px; padding: 6px 8px; text-align: center;
+    font-size: 17px; line-height: 1.35; white-space: nowrap; overflow: hidden; background: rgba(0,0,0,.6); }
+  /* 對準框：刷到 OK 時變粗變綠發光，結果牌放在框下方，框永遠看得到 */
+  #frame { position: fixed; left: 50%; top: 30%; width: 60vw; height: 60vw;
+    transform: translate(-50%,-50%); border: 4px solid rgba(255,255,255,.85); border-radius: 16px;
+    pointer-events: none; z-index: 6; transition: border-color .1s, box-shadow .1s; }
+  #frame.ok { border: 10px solid #19d14a; box-shadow: 0 0 0 5px rgba(25,209,74,.35), 0 0 40px #19d14a; }
 
-  /* 最近 10 筆（這一餐） */
-  #recent { position: fixed; left: 0; right: 0; bottom: 46px; z-index: 5; background: rgba(0,0,0,.72);
-    font-size: 15px; line-height: 1.45; padding: 4px 10px; max-height: 40vh; overflow-y: auto; }
+  /* 最近 10 筆（這一餐）：只留工號，綠＝OK、紅＝失敗、白框＝最新 */
+  #recent { position: fixed; left: 0; right: 0; bottom: 56px; z-index: 5; background: rgba(0,0,0,.72);
+    padding: 6px 8px; display: grid; grid-template-columns: repeat(5, 1fr); gap: 5px; }
   #recent:empty { display: none; }
-  #recent .ttl { font-size: 13px; opacity: .75; }
-  #recent .row { display: flex; gap: 8px; white-space: nowrap; overflow: hidden; }
-  #recent .row:nth-child(2) { font-size: 18px; font-weight: bold; }
-  #recent .ok { color: #5dff8a; } #recent .ng { color: #ff7b7b; }
-  #recent .nm { flex: 1; overflow: hidden; text-overflow: ellipsis; }
+  #recent div { font-size: 16px; font-weight: bold; text-align: center; padding: 4px 0; border-radius: 6px;
+    overflow: hidden; white-space: nowrap; }
+  #recent .ok { background: rgba(25,209,74,.22); color: #6dff96; }
+  #recent .ng { background: rgba(255,42,42,.3); color: #ff9a9a; }
+  #recent .first { outline: 2px solid #fff; }
 
-  /* 結果畫面（全螢幕） */
-  #result { position: fixed; inset: 0; z-index: 20; display: none; flex-direction: column;
-    align-items: center; justify-content: center; text-align: center; padding: 24px; }
-  #result.green { display: flex; background: #0a8a2a; }
-  #result.red { display: flex; background: #c40000; }
-  .big { font-size: 13vw; font-weight: bold; line-height: 1.15; word-break: break-word; }
-  .mid { font-size: 7vw; margin-top: 14px; line-height: 1.3; }
-  .small { font-size: 5vw; margin-top: 18px; opacity: .9; }
+  /* 結果：綠＝框下方名牌（可被下一張蓋掉）；紅＝全螢幕，停幾秒不讀卡 */
+  #result { position: fixed; z-index: 20; display: none; flex-direction: column;
+    align-items: center; justify-content: center; text-align: center; }
+  #result.green { display: flex; left: 12px; right: 12px; top: calc(30% + 30vw + 18px);
+    padding: 10px 10px 12px; border-radius: 14px; background: #0a8a2a; }
+  #result.red { display: flex; inset: 0; padding: 24px; background: #c40000; }
+  #result .nm { font-size: 7.5vw; font-weight: bold; line-height: 1.2; word-break: break-word; }
+  #result .id { font-size: 11vw; font-weight: bold; letter-spacing: 2px; line-height: 1.15; margin-top: 2px; }
+  #result.red .big { font-size: 11vw; font-weight: bold; line-height: 1.2; word-break: break-word; }
+  #result.red .vi { font-size: 7.5vw; font-weight: bold; margin-top: 8px; line-height: 1.25; }
+  #result.red .id { font-size: 16vw; margin-top: 18px; }
+  #result .wait { font-size: 5vw; margin-top: 30px; opacity: .9; line-height: 1.4; }
+  #result .bar { height: 8px; width: 70%; margin-top: 12px; border-radius: 4px; background: rgba(255,255,255,.85);
+    transform-origin: left; animation: shrink linear forwards; }
+  @keyframes shrink { from { transform: scaleX(1); } to { transform: scaleX(0); } }
 
   /* 第一次開啟說明 */
   #intro { position: fixed; inset: 0; z-index: 30; background: #111; display: flex;
@@ -93,7 +102,7 @@
   <div id="reader" style="display:none"></div>
   <div id="frame"></div>
   <div id="recent"></div>
-  <div id="hint">請出示 QR Code / Vui lòng đưa mã QR</div>
+  <div id="hint">請出示 QR Code<br>Vui lòng đưa mã QR</div>
 </div>
 
 <div id="result"></div>
@@ -148,6 +157,7 @@ const API_URL = "https://script.google.com/macros/s/AKfycbw3w_U-k_TGQ9QPftW7TsB_
  */
 let DISPLAY_SEC = 2;         // 結果畫面停留秒數（同步後用「設定」分頁的值）
 let DEDUPE_SEC = 3;          // 同一代碼重複掃描忽略秒數
+const RED_SEC = 3;           // 紅色（重複／無效）停住不讀卡的秒數，讓團膳人員一定看到
 const PING_SEC = 15;         // 連線檢查間隔
 const SYNC_MIN = 10;         // 名單自動更新間隔（分鐘）
 const FLUSH_SEC = 10;        // 待上傳紀錄重送間隔
@@ -353,27 +363,42 @@ function beep(ok) {
 }
 
 // ---------- 結果畫面 ----------
-function showResult(r) {
-  const el = $('result');
+// 名字是「越文 中文」一整串：從第一個中文字切開，越文、中文各一行
+function splitName(name) {
+  const s = String(name || '').trim();
+  const i = s.search(/[\u3400-\u9fff\uf900-\ufaff]/);
+  return i > 0 ? [s.slice(0, i).trim(), s.slice(i).trim()] : [s, ''];
+}
+function showResult(r, empId) {
+  const el = $('result'), fr = $('frame');
+  clearTimeout(hideTimer);
   if (r.color === 'green') {
+    const [vi, zh] = splitName(r.name);
     el.className = 'green';
-    el.innerHTML =
-      `<div class="big">${esc(r.name)}</div>` +
-      `<div class="mid">${esc(r.dept)}</div>` +
-      `<div class="mid">${esc(r.meal_zh)} / ${esc(r.meal_vi)}</div>` +
-      `<div class="small">${r.reason_zh ? esc(r.reason_zh) + '<br>' + esc(r.reason_vi) : esc(r.time)}</div>`;
+    el.innerHTML = `<div class="nm">✔ ${esc(vi)}</div>` + (zh ? `<div class="nm">${esc(zh)}</div>` : '') +
+      `<div class="id">${esc(empId)}</div>`;
+    fr.className = 'ok';
     beep(true);
+    // 相機不停：下一張可以馬上刷，新結果直接蓋掉；沒人刷就 DISPLAY_SEC 秒後消失
+    hideTimer = setTimeout(() => { el.className = ''; fr.className = ''; }, DISPLAY_SEC * 1000);
   } else {
     el.className = 'red';
     el.innerHTML =
       `<div class="big">${esc(r.reason_zh)}</div>` +
-      `<div class="mid">${esc(r.reason_vi)}</div>` +
-      (r.name ? `<div class="small">${esc(r.name)} ${esc(r.dept)}</div>` : '');
+      `<div class="vi">${esc(r.reason_vi)}</div>` +
+      (empId ? `<div class="id">${esc(empId)}</div>` : '') +
+      `<div class="wait">${RED_SEC} 秒後可刷下一張<br>Chờ ${RED_SEC} giây</div>` +
+      `<div class="bar" style="animation-duration:${RED_SEC}s"></div>`;
+    fr.className = '';
     beep(false);
+    // 紅色停住不讀卡，時間到自動恢復（補登視窗開著時保持暫停）
+    busy = true;
+    hideTimer = setTimeout(() => {
+      el.className = '';
+      lastTime = Date.now();   // 同一張卡還在鏡頭前也不會馬上又跳紅
+      busy = $('manual').style.display === 'block';
+    }, RED_SEC * 1000);
   }
-  // 結果畫面停留 DISPLAY_SEC 秒，但相機不停：下一張卡可以馬上刷，新結果直接蓋掉舊的
-  clearTimeout(hideTimer);
-  hideTimer = setTimeout(() => { el.className = ''; }, DISPLAY_SEC * 1000);
 }
 
 // ---------- 最近 10 筆：確認前一位剛剛有沒有刷成功 ----------
@@ -393,11 +418,8 @@ function shortReason(zh) {
 function renderRecent() {
   const k = mealKey();
   const list = recent.filter(x => x.k === k).slice(0, 10);
-  $('recent').innerHTML = list.length
-    ? '<div class="ttl">最近刷卡 / Vừa quét</div>' + list.map(x =>
-        `<div class="row ${x.ok ? 'ok' : 'ng'}"><span>${esc(x.t)}</span><span>${x.ok ? '✔' : '✖'}</span>` +
-        `<span>${esc(x.id)}</span><span class="nm">${esc(x.name)}</span><span>${esc(x.msg)}</span></div>`).join('')
-    : '';
+  $('recent').innerHTML = list.map((x, i) =>
+    `<div class="${x.ok ? 'ok' : 'ng'}${i === 0 ? ' first' : ''}">${esc(x.id || '?')}</div>`).join('');
 }
 
 const red = (zh, vi, emp) => ({ color: 'red', reason_zh: zh, reason_vi: vi, name: emp ? emp.name : '', dept: emp ? emp.dept : '' });
@@ -434,11 +456,11 @@ async function onCode(raw) {
       }
     }
   }
-  showResult(r);
-  addRecent(r, empId);
-  renderStatus();
   lastTime = Date.now();  // 同一張卡從結果出來後重新計算 3 秒（不同卡不受影響）
   busy = $('manual').style.display === 'block';
+  showResult(r, empId);   // 紅色會在這裡把 busy 設回 true，停 RED_SEC 秒
+  addRecent(r, empId);
+  renderStatus();
 }
 
 // ---------- 相機掃描 ----------
@@ -548,7 +570,8 @@ $('mSubmit').onclick = async () => {
       save(LS.taken, takenLocal);
       $('manual').style.display = 'none';
       $('mPw').value = '';
-      showResult(r);
+      busy = false;
+      showResult(r, body.emp_id);
       renderStatus();
     } else {
       $('mMsg').textContent = r.reason_zh + ' / ' + r.reason_vi;

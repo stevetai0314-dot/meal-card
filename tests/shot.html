@@ -1,0 +1,16 @@
+<!doctype html><meta charset="utf-8"><body style="margin:0;display:flex;gap:10px;background:#888">
+<iframe id="a" style="width:360px;height:740px;border:0"></iframe>
+<iframe id="b" style="width:360px;height:740px;border:0"></iframe>
+<iframe id="c" style="width:360px;height:740px;border:0"></iframe>
+<script>
+localStorage.setItem('meal_device_key','device456');
+const ids=['a','b','c'];
+ids.forEach(id=>{const f=document.getElementById(id); f.src='/?x='+id; f.onload=async()=>{
+  const w=f.contentWindow; await new Promise(r=>setTimeout(r,1500));
+  w.document.getElementById('intro').style.display='none';
+  w.document.getElementById('cam').style.background='#4a3d33';
+  w.eval("recent=['02109','01078','01300','02291','02401','00268','01875','01725','02081'].map((x,i)=>({k:mealKey(),t:'11:3'+i,id:x,name:'',ok:x!=='01300',msg:''}));renderRecent();renderStatus()");
+  if(id==='b'){ w.eval("DISPLAY_SEC=99;showResult({color:'green',name:'Đinh Thụy Tường Vân 丁瑞祥云'},'00612')"); }
+  if(id==='c'){ w.eval("showResult({color:'red',reason_zh:'已於 11:31 領過',reason_vi:'Đã nhận lúc 11:31'},'00612')"); }
+}});
+</script>

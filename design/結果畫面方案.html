@@ -1,0 +1,241 @@
+<!doctype html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>刷卡結果畫面：方案討論</title>
+<style>
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body { font-family: Arial, "Microsoft JhengHei", "Noto Sans TC", sans-serif; background: #eef1f4; color: #1d2530; padding: 24px; }
+  h1 { font-size: 24px; margin-bottom: 6px; }
+  .lead { font-size: 15px; color: #4a5563; line-height: 1.6; max-width: 980px; margin-bottom: 16px; }
+  .ctrl { display: flex; gap: 10px; align-items: center; margin-bottom: 22px; flex-wrap: wrap; }
+  .ctrl button { font-size: 16px; padding: 10px 18px; border-radius: 8px; border: 1px solid #c7ced8; background: #fff; cursor: pointer; font-weight: bold; }
+  .ctrl button.on { background: #1e3a5f; color: #fff; border-color: #1e3a5f; }
+  .ctrl span { font-size: 14px; color: #6b7684; }
+
+  .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(300px, 1fr)); gap: 28px; }
+  .opt h2 { font-size: 18px; margin-bottom: 4px; }
+  .opt .tag { display: inline-block; font-size: 12px; padding: 2px 8px; border-radius: 10px; margin-left: 6px; vertical-align: 2px; }
+  .tag.bad { background: #fde2e2; color: #a40000; }
+  .tag.rec { background: #dcf5e3; color: #0a6a22; }
+  .opt ul { font-size: 14px; line-height: 1.55; margin: 8px 0 0 18px; color: #39434f; }
+
+  /* ===== 手機外框 ===== */
+  .phone { width: 300px; height: 620px; border-radius: 28px; border: 10px solid #111; background: #000;
+    position: relative; overflow: hidden; margin: 10px 0 0; box-shadow: 0 8px 24px rgba(0,0,0,.18); color: #fff; }
+  /* 模擬相機畫面：桌面＋手 */
+  .camera { position: absolute; inset: 0;
+    background: radial-gradient(ellipse at 40% 70%, #6b5a4a 0%, #3e352d 45%, #1f1b18 100%); }
+  .camera::after { content: ''; position: absolute; left: 18%; top: 62%; width: 46%; height: 22%;
+    background: #9b7b62; border-radius: 40px 40px 20px 20px; opacity: .55; filter: blur(2px); }
+  .status { position: absolute; top: 0; left: 0; right: 0; z-index: 10; background: #1e3a5f;
+    font-size: 12px; font-weight: bold; padding: 8px 10px; display: flex; justify-content: space-between; }
+  .frame { position: absolute; left: 50%; top: 36%; width: 192px; height: 192px; transform: translate(-50%,-50%);
+    border: 3px solid rgba(255,255,255,.85); border-radius: 12px; z-index: 6; transition: all .15s; }
+  .card { position: absolute; left: 50%; top: 36%; width: 120px; height: 120px; transform: translate(-50%,-50%) rotate(-4deg);
+    background: #fff; border-radius: 6px; z-index: 2; opacity: .9;
+    background-image: repeating-linear-gradient(0deg,#000 0 6px,#fff 6px 12px), repeating-linear-gradient(90deg,#000 0 6px,#fff 6px 12px);
+    background-blend-mode: difference; }
+  .recent { position: absolute; left: 0; right: 0; bottom: 34px; z-index: 5; background: rgba(0,0,0,.72);
+    font-size: 11px; line-height: 1.5; padding: 3px 8px; }
+  .recent .ok { color: #5dff8a; } .recent .ng { color: #ff7b7b; }
+  .recent .r1 { font-size: 13px; font-weight: bold; }
+  .hint { position: absolute; bottom: 0; left: 0; right: 0; text-align: center; font-size: 12px; padding: 9px 4px;
+    background: rgba(0,0,0,.6); z-index: 5; white-space: nowrap; }
+  .res { position: absolute; z-index: 20; display: none; text-align: center; }
+  .big { font-weight: bold; line-height: 1.15; }
+
+  /* 方案 A：現況 全螢幕實心 */
+  .A .res { inset: 0; flex-direction: column; justify-content: center; align-items: center; padding: 16px; }
+  .A .res .big { font-size: 34px; } .A .res .mid { font-size: 18px; margin-top: 10px; } .A .res .small { font-size: 14px; margin-top: 12px; opacity: .9; }
+  .A.ok .res { display: flex; background: #0a8a2a; }
+  .A.ng .res { display: flex; background: #c40000; }
+
+  /* 方案 B：半透明色罩，框留著 */
+  .B .res { inset: 0; display: none; }
+  .B.ok .res { display: block; background: rgba(10,138,42,.55); }
+  .B.ng .res { display: block; background: rgba(196,0,0,.55); }
+  .B .res .txt { position: absolute; left: 0; right: 0; top: 58%; padding: 0 12px; }
+  .B .res .big { font-size: 26px; text-shadow: 0 2px 6px rgba(0,0,0,.6); }
+  .B .res .mid { font-size: 14px; margin-top: 6px; text-shadow: 0 1px 4px rgba(0,0,0,.6); }
+  .B.ok .frame, .B.ng .frame { z-index: 25; }
+
+  /* 方案 C：框變色＋框下方結果牌 */
+  .C .res { left: 10px; right: 10px; top: 56%; border-radius: 12px; padding: 10px 8px; }
+  .C .res .big { font-size: 24px; } .C .res .mid { font-size: 13px; margin-top: 4px; }
+  .C.ok .res { display: block; background: #0a8a2a; }
+  .C.ng .res { display: block; background: #c40000; }
+  .C.ok .frame { border: 8px solid #19d14a; box-shadow: 0 0 0 4px rgba(25,209,74,.35), 0 0 30px #19d14a; }
+  .C.ng .frame { border: 8px solid #ff2a2a; box-shadow: 0 0 0 4px rgba(255,42,42,.35), 0 0 30px #ff2a2a; }
+
+  /* 方案 D：四周色邊＋框下方結果，框永遠白色 */
+  .D .edge { position: absolute; inset: 0; z-index: 7; pointer-events: none; display: none; }
+  .D.ok .edge { display: block; box-shadow: inset 0 0 0 14px #0a8a2a; }
+  .D.ng .edge { display: block; box-shadow: inset 0 0 0 14px #c40000; }
+  .D .res { left: 14px; right: 14px; top: 56%; padding: 10px 8px; }
+  .D .res .big { font-size: 24px; } .D .res .mid { font-size: 13px; margin-top: 4px; }
+  .D.ok .res { display: block; background: #0a8a2a; border-radius: 10px; }
+  .D.ng .res { display: block; background: #c40000; border-radius: 10px; }
+  .D .status { z-index: 8; top: 14px; left: 14px; right: 14px; }
+
+  /* 最近刷卡：只留工號，一格一個 */
+  .chips { position: absolute; left: 0; right: 0; bottom: 34px; z-index: 5; background: rgba(0,0,0,.72);
+    padding: 5px 6px; display: grid; grid-template-columns: repeat(5, 1fr); gap: 4px; }
+  .chips div { font-size: 12px; font-weight: bold; text-align: center; padding: 3px 0; border-radius: 5px; }
+  .chips .ok { background: rgba(25,209,74,.22); color: #6dff96; }
+  .chips .ng { background: rgba(255,42,42,.28); color: #ff9a9a; }
+  .chips .first { outline: 2px solid #fff; }
+  .E .res { left: 10px; right: 10px; top: 56%; border-radius: 12px; padding: 12px 8px; }
+  .E .res .big { font-size: 26px; } .E .res .mid { font-size: 14px; margin-top: 6px; }
+  .E.ok .res { display: block; background: #0a8a2a; }
+  .E.ng .res { display: flex; inset: 0; top: 0; left: 0; right: 0; border-radius: 0; background: #c40000;
+    flex-direction: column; justify-content: center; }
+  .E.ng .res .big { font-size: 34px; } .E.ng .res .mid { font-size: 18px; margin-top: 10px; }
+  .E.ok .frame { border: 8px solid #19d14a; box-shadow: 0 0 0 4px rgba(25,209,74,.35), 0 0 30px #19d14a; }
+
+  .E .res .big.zh { margin-top: 2px; }
+  .E .res .mid { margin-top: 2px; }
+  .E.ng .res .big.vi { font-size: 24px; margin: 8px 0 14px; }
+  .E .frame, .E .card { top: 30%; }
+  .E .frame { width: 170px; height: 170px; }
+  .E .card { width: 104px; height: 104px; }
+  .E.ok .res { top: 47%; padding: 8px 6px; }
+  .E .res .big { font-size: 22px; }
+  .E .res .id { font-size: 30px; font-weight: bold; letter-spacing: 2px; margin-top: 4px; }
+  .E.ng .res .id { font-size: 40px; margin: 6px 0 8px; }
+  .E.ng .res { z-index: 30; }
+  .E .res .wait { font-size: 14px; margin-top: 26px; opacity: .9; line-height: 1.4; }
+  .E .res .bar { height: 6px; background: rgba(255,255,255,.85); border-radius: 3px; margin: 10px auto 0; width: 70%;
+    transform-origin: left; animation: shrink 3s linear forwards; }
+  @keyframes shrink { from { transform: scaleX(1); } to { transform: scaleX(0); } }
+  .E .hint.two { line-height: 1.35; padding: 5px 4px; }
+  .E .chips { bottom: 42px; }
+
+  .note { margin-top: 30px; background: #fff; border-radius: 10px; padding: 16px 20px; max-width: 980px; font-size: 14px; line-height: 1.7; }
+  .note h3 { font-size: 16px; margin-bottom: 6px; }
+</style>
+</head>
+<body>
+
+<h1>刷卡結果畫面：方案討論</h1>
+<p class="lead">問題：現在刷完卡，綠色（或紅色）畫面蓋滿整個螢幕，連白色對準框也被蓋掉。改版後這 2 秒內可以馬上刷下一張，但下一位<b>看不到框，不知道卡要對哪裡</b>。<br>
+下面四支手機用同一個情境比較：按上面按鈕切換「等待刷卡／刷到OK／重複領」。</p>
+
+<div class="ctrl">
+  <button data-s="idle">等待刷卡</button>
+  <button data-s="ok" class="on">刷到 OK</button>
+  <button data-s="ng">重複領（紅）</button>
+  <span>（深色背景＝模擬相機畫面，中間黑白方塊＝下一位拿的卡）</span>
+</div>
+
+<div class="grid">
+
+  <div class="opt">
+    <h2>A　現況<span class="tag bad">問題</span></h2>
+    <div class="phone A ok">
+      <div class="camera"></div><div class="card"></div>
+      <div class="status"><span>午餐 Bữa trưa｜已領 21</span><span>●</span></div>
+      <div class="frame"></div>
+      <div class="recent"><div class="r1 ok">11:36 ✔ 00612 Đinh Thụy Tường Vân OK</div><div class="ok">11:35 ✔ 02109 NGUYỄN THỊ NGỌC OK</div></div>
+      <div class="hint">請出示 QR Code / Vui lòng đưa mã QR</div>
+      <div class="res" data-ok='<div class="big">Đinh Thụy Tường Vân 丁瑞祥云</div><div class="mid">Dệt 織帶</div><div class="mid">午餐 / Bữa trưa</div><div class="small">11:36</div>'
+                       data-ng='<div class="big">已於 11:31 領過</div><div class="mid">Đã nhận lúc 11:31</div><div class="small">Đinh Thụy Tường Vân Dệt</div>'></div>
+    </div>
+    <ul><li>整片蓋滿，框和相機畫面都看不到</li><li>下一位只能「猜位置」，等綠色消失才知道</li></ul>
+  </div>
+
+  <div class="opt">
+    <h2>B　半透明色罩，框留著</h2>
+    <div class="phone B ok">
+      <div class="camera"></div><div class="card"></div>
+      <div class="status"><span>午餐 Bữa trưa｜已領 21</span><span>●</span></div>
+      <div class="frame"></div>
+      <div class="recent"><div class="r1 ok">11:36 ✔ 00612 Đinh Thụy Tường Vân OK</div><div class="ok">11:35 ✔ 02109 NGUYỄN THỊ NGỌC OK</div></div>
+      <div class="hint">請出示 QR Code / Vui lòng đưa mã QR</div>
+      <div class="res" data-ok='<div class="txt"><div class="big">Đinh Thụy Tường Vân 丁瑞祥云</div><div class="mid">Dệt 織帶｜午餐 Bữa trưa｜11:36</div></div>'
+                       data-ng='<div class="txt"><div class="big">已於 11:31 領過</div><div class="mid">Đã nhận lúc 11:31｜Đinh Thụy Tường Vân</div></div>'></div>
+    </div>
+    <ul><li>整片還是變綠，遠遠就看得出 OK</li><li>透出相機畫面＋白框，下一位知道對哪裡</li><li>缺點：顏色變淡，強光下綠/紅可能較不明顯；字壓在相機畫面上較難讀</li></ul>
+  </div>
+
+  <div class="opt">
+    <h2>C　框變綠＋框下方結果牌<span class="tag rec">建議</span></h2>
+    <div class="phone C ok">
+      <div class="camera"></div><div class="card"></div>
+      <div class="status"><span>午餐 Bữa trưa｜已領 21</span><span>●</span></div>
+      <div class="frame"></div>
+      <div class="recent"><div class="r1 ok">11:36 ✔ 00612 Đinh Thụy Tường Vân OK</div><div class="ok">11:35 ✔ 02109 NGUYỄN THỊ NGỌC OK</div></div>
+      <div class="hint">請出示 QR Code / Vui lòng đưa mã QR</div>
+      <div class="res" data-ok='<div class="big">✔ Đinh Thụy Tường Vân 丁瑞祥云</div><div class="mid">Dệt 織帶｜午餐 Bữa trưa｜11:36</div>'
+                       data-ng='<div class="big">✖ 已於 11:31 領過</div><div class="mid">Đã nhận lúc 11:31｜Đinh Thụy Tường Vân</div>'></div>
+    </div>
+    <ul><li>相機畫面完全看得到，框本身變粗變綠發光</li><li>結果牌是實心綠底，名字清楚</li><li>對準位置一直都在同一個框，不用改習慣</li><li>缺點：綠色面積比現在小，遠處看沒那麼搶眼（有嗶聲補）</li></ul>
+  </div>
+
+  <div class="opt">
+    <h2>D　螢幕四周色邊＋結果牌，框不變</h2>
+    <div class="phone D ok">
+      <div class="camera"></div><div class="card"></div><div class="edge"></div>
+      <div class="status"><span>午餐 Bữa trưa｜已領 21</span><span>●</span></div>
+      <div class="frame"></div>
+      <div class="recent"><div class="r1 ok">11:36 ✔ 00612 Đinh Thụy Tường Vân OK</div><div class="ok">11:35 ✔ 02109 NGUYỄN THỊ NGỌC OK</div></div>
+      <div class="hint">請出示 QR Code / Vui lòng đưa mã QR</div>
+      <div class="res" data-ok='<div class="big">✔ Đinh Thụy Tường Vân 丁瑞祥云</div><div class="mid">Dệt 織帶｜午餐 Bữa trưa｜11:36</div>'
+                       data-ng='<div class="big">✖ 已於 11:31 領過</div><div class="mid">Đã nhận lúc 11:31｜Đinh Thụy Tường Vân</div>'></div>
+    </div>
+    <ul><li>整個螢幕外圈一圈粗綠邊，遠看也明顯</li><li>白框保持白色，「對準處」永遠長一樣</li><li>缺點：畫面元素比 C 多一層</li></ul>
+  </div>
+
+  <div class="opt">
+    <h2>E　C＋最近刷卡只留工號<span class="tag rec">新建議</span></h2>
+    <div class="phone E ok">
+      <div class="camera"></div><div class="card"></div>
+      <div class="status"><span>午餐 Bữa trưa｜已領 21</span><span>●</span></div>
+      <div class="frame"></div>
+      <div class="chips" id="eChips"></div>
+      <div class="hint two">請出示 QR Code<br>Vui lòng đưa mã QR</div>
+      <div class="res" data-ok='<div class="big">✔ Đinh Thụy Tường Vân</div><div class="big zh">丁瑞祥云</div><div class="id">00612</div>'
+                       data-ng='<div class="big">已於 11:31 領過</div><div class="big vi">Đã nhận lúc 11:31</div><div class="id">00612</div><div class="wait">3 秒後可刷下一張<br>Chờ 3 giây</div><div class="bar"></div>'></div>
+    </div>
+    <ul>
+      <li><b>等待</b>：白框＋最近 10 個工號小格（綠＝OK、紅＝失敗、白框＝最新）＋兩行提示</li>
+      <li><b>刷到 OK</b>：框變綠發光＋名牌（越文名／中文名／大字工號），一聲高音嗶；相機不停，下一張直接蓋過去，沒人刷 2 秒後消失</li>
+      <li><b>重複領／無效</b>：全螢幕紅，只放原因＋大字工號，兩聲低音；停 3 秒不讀卡（白條倒數），之後自動恢復</li>
+    </ul>
+  </div>
+
+</div>
+
+<div class="note">
+  <h3>要一起決定的小事</h3>
+  1. 結果牌放<b>框下方</b>（擋到「最近刷卡」清單上半）還是<b>框上方</b>（擋到狀態列下面一點）？<br>
+  2. 紅色（重複、無效）要不要跟綠色一樣小，還是紅色維持<b>全螢幕</b>讓團膳人員一定注意到？紅色時下一位本來就該停下來處理。<br>
+  3. 結果牌停留時間維持 2 秒？
+</div>
+
+<script>
+const phones = document.querySelectorAll('.phone');
+var setState = function (s) {
+  document.querySelectorAll('.ctrl button').forEach(b => b.classList.toggle('on', b.dataset.s === s));
+  phones.forEach(p => {
+    p.classList.remove('ok', 'ng');
+    const res = p.querySelector('.res');
+    if (s === 'idle') { res.innerHTML = ''; return; }
+    p.classList.add(s);
+    res.innerHTML = res.dataset[s];
+  });
+}
+const prev = ['02109','01078','01300','02291','02401','00268','01875','01725','02081','00381'];
+const ngSet = new Set(['01300']);
+function renderChips(s) {
+  const list = (s === 'idle' ? [] : [['00612', s]]).concat(prev.map(x => [x, ngSet.has(x) ? 'ng' : 'ok'])).slice(0, 10);
+  document.getElementById('eChips').innerHTML = list.map(([id, st], i) => `<div class="${st}${i === 0 ? ' first' : ''}">${id}</div>`).join('');
+}
+const _set = setState;
+setState = s => { _set(s); renderChips(s); };
+document.querySelectorAll('.ctrl button').forEach(b => b.onclick = () => setState(b.dataset.s));
+setState(location.hash.slice(1) || 'ok');
+</script>
+</body>
+</html>
