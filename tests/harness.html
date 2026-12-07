@@ -44,6 +44,10 @@ async function scan(w, code) {
     check('無效卡片', r.cls === 'red' && r.text.includes('無效卡片'), r);
     r = await scan(w, 'BBBBB33333');
     check('無資格', r.cls === 'red' && r.text.includes('無資格'), r);
+    // 結果畫面還在時，下一張不同的卡要能馬上刷（不用等結果畫面消失）
+    w.eval("lastCode = ''");
+    await w.onCode('ZZZZZZZZZZ');
+    check('結果畫面未消失也能刷下一張', w.document.getElementById('result').innerText.includes('無效卡片') && w.eval('busy') === false);
     r = await scan(w, 'OLDCODE222');
     check('補發後舊卡 → 已停用', r.cls === 'red' && r.text.includes('已停用卡片'), r);
     check('狀態列已領 1', /已領 Đã nhận 1/.test(w.document.getElementById('status').innerText), w.document.getElementById('status').innerText);

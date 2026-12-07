@@ -163,7 +163,8 @@ let takenLocal = load(LS.taken) || []; // 這支手機刷過的（含已上傳�
 let recent = load(LS.recent) || [];    // 最近刷卡（成功＋失敗），畫面只顯示這一餐的 10 筆
 let empByHash = {}, retiredSet = new Set();
 
-let busy = false;
+let busy = false;              // 只在處理單張卡、補登視窗開著時暫停掃描
+let hideTimer = null;
 let lastCode = '', lastTime = 0;
 let online = true;
 let authError = false;
@@ -370,8 +371,9 @@ function showResult(r) {
       (r.name ? `<div class="small">${esc(r.name)} ${esc(r.dept)}</div>` : '');
     beep(false);
   }
-  // 回到掃描；補登視窗開著時保持暫停
-  setTimeout(() => { el.className = ''; busy = $('manual').style.display === 'block'; }, DISPLAY_SEC * 1000);
+  // 結果畫面停留 DISPLAY_SEC 秒，但相機不停：下一張卡可以馬上刷，新結果直接蓋掉舊的
+  clearTimeout(hideTimer);
+  hideTimer = setTimeout(() => { el.className = ''; }, DISPLAY_SEC * 1000);
 }
 
 // ---------- 最近 10 筆：確認前一位剛剛有沒有刷成功 ----------
@@ -435,7 +437,8 @@ async function onCode(raw) {
   showResult(r);
   addRecent(r, empId);
   renderStatus();
-  lastTime = Date.now();  // 從結果出來後重新計算 3 秒
+  lastTime = Date.now();  // 同一張卡從結果出來後重新計算 3 秒（不同卡不受影響）
+  busy = $('manual').style.display === 'block';
 }
 
 // ---------- 相機掃描 ----------
