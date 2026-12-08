@@ -159,7 +159,7 @@ let DISPLAY_SEC = 2;         // 結果畫面停留秒數（同步後用「設定
 let DEDUPE_SEC = 3;          // 同一代碼重複掃描忽略秒數
 const RED_SEC = 3;           // 紅色（重複／無效）停住不讀卡的秒數，讓團膳人員一定看到
 const PING_SEC = 15;         // 連線檢查間隔
-const SYNC_MIN = 10;         // 名單自動更新間隔（分鐘）
+const RETRY_SEC = 30;        // 開網頁沒抓到名單時，重試間隔（秒）
 const FLUSH_SEC = 10;        // 待上傳紀錄重送間隔
 
 const LS = { key: 'meal_device_key', data: 'meal_data', queue: 'meal_queue', taken: 'meal_taken_local', op: 'operator', recent: 'meal_recent' };
@@ -284,10 +284,11 @@ async function sync() {
   }
 }
 
-// 自動重抓名單：吃飯時段內不抓。只有一台手機在刷，開網頁時抓的名單＋這支手機刷的紀錄就是最新的，
-// 重抓只會在網路差時跟上傳搶網路。還沒有名單時（開網頁那次沒抓到）照樣重試。
+// 名單只在開網頁時抓一次。只有一台手機在刷，開網頁時抓的名單＋這支手機刷的紀錄就是最新的，
+// 重抓只會在網路差時跟上傳搶網路。只有開網頁那次沒抓到名單時，才定時重試到抓到為止。
+// （名單有異動，例如新進人員、停用卡片，要重開網頁才會更新）
 function autoSync() {
-  if (data && currentMeal()) return;
+  if (data) return;
   sync().then(resetKeyIfAuthError);
 }
 
@@ -643,7 +644,7 @@ renderStatus();
 renderRecent();
 if (deviceKey) sync().then(() => { resetKeyIfAuthError(); flushQueue(); });   // 開啟當下就下載名單
 setInterval(ping, PING_SEC * 1000);
-setInterval(autoSync, SYNC_MIN * 60 * 1000);
+setInterval(autoSync, RETRY_SEC * 1000);
 setInterval(flushQueue, FLUSH_SEC * 1000);
 setInterval(() => { renderStatus(); renderRecent(); }, 30 * 1000);     // 餐別切換時更新狀態列與最近清單
 
