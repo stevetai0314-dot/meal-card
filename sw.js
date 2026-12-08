@@ -22,15 +22,18 @@ self.addEventListener('fetch', e => {
   if (req.method !== 'GET') return;
   const url = new URL(req.url);
 
-  // 本站網頁：先抓網路（拿到最新版就順便存），失敗才用存的
+  // 本站網頁：先抓網路（拿到最新版就順便存），失敗或 3 秒抓不到就用存的
+  // （網路時好時壞時，抓網路可能一直不回也不失敗，不設時限會白畫面等很久）
   if (url.origin === self.location.origin) {
-    e.respondWith(
-      fetch(req).then(res => {
-        if (res.ok) { const copy = res.clone(); caches.open(CACHE).then(c => c.put(req, copy)); }
-        return res;
-      }).catch(() => caches.match(req, { ignoreSearch: true })
-        .then(r => r || caches.match('./index.html')))
-    );
+    const fromCache = () => caches.match(req, { ignoreSearch: true })
+      .then(r => r || caches.match('./index.html'));
+    const net = fetch(req).then(res => {
+      if (res.ok) { const copy = res.clone(); caches.open(CACHE).then(c => c.put(req, copy)); }
+      return res;
+    });
+    const slow = new Promise(ok => setTimeout(ok, 3000))
+      .then(fromCache).then(r => r || net);          // 沒存過才繼續等網路
+    e.respondWith(Promise.race([net.catch(fromCache), slow]).catch(fromCache));
     return;
   }
 

@@ -284,6 +284,13 @@ async function sync() {
   }
 }
 
+// 自動重抓名單：吃飯時段內不抓。只有一台手機在刷，開網頁時抓的名單＋這支手機刷的紀錄就是最新的，
+// 重抓只會在網路差時跟上傳搶網路。還沒有名單時（開網頁那次沒抓到）照樣重試。
+function autoSync() {
+  if (data && currentMeal()) return;
+  sync().then(resetKeyIfAuthError);
+}
+
 // ---------- 背景上傳 ----------
 async function flushQueue() {
   if (flushing || !queue.length || !deviceKey) return;
@@ -434,6 +441,7 @@ async function onCode(raw) {
   busy = true;
 
   let r, empId = '';
+  try {
   if (!data) {
     r = red('尚未下載名單', 'Chưa có danh sách');
   } else {
@@ -455,6 +463,10 @@ async function onCode(raw) {
         flushQueue();
       }
     }
+  }
+  } catch (e) {
+    console.error('刷卡判斷出錯', e);
+    r = red('讀取失敗，請再刷一次', 'Lỗi, quét lại');
   }
   lastTime = Date.now();  // 同一張卡從結果出來後重新計算 3 秒（不同卡不受影響）
   busy = $('manual').style.display === 'block';
@@ -521,7 +533,7 @@ async function requestWakeLock() {
   }
 }
 document.addEventListener('visibilitychange', () => {
-  if (document.visibilityState === 'visible') { requestWakeLock(); sync(); }
+  if (document.visibilityState === 'visible') { requestWakeLock(); autoSync(); }
 });
 
 // ---------- 手動補登（直接送伺服器，需要管理密碼與網路） ----------
@@ -631,7 +643,7 @@ renderStatus();
 renderRecent();
 if (deviceKey) sync().then(() => { resetKeyIfAuthError(); flushQueue(); });   // 開啟當下就下載名單
 setInterval(ping, PING_SEC * 1000);
-setInterval(() => sync().then(resetKeyIfAuthError), SYNC_MIN * 60 * 1000);
+setInterval(autoSync, SYNC_MIN * 60 * 1000);
 setInterval(flushQueue, FLUSH_SEC * 1000);
 setInterval(() => { renderStatus(); renderRecent(); }, 30 * 1000);     // 餐別切換時更新狀態列與最近清單
 
